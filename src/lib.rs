@@ -8,6 +8,7 @@ pub mod client;
 pub mod config;
 pub mod deploy;
 pub mod files;
+pub mod forward;
 pub mod jobs;
 pub mod model;
 pub mod names;

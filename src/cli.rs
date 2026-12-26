@@ -1,6 +1,7 @@
 //! What `arc` takes on its command line.
 
 use std::ffi::OsString;
+use std::net::IpAddr;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -67,6 +68,11 @@ pub enum Subcommand {
     /// Copy a file or a directory from a node to this machine
     #[command(override_usage = "arc pull [OPTIONS] NODE:PATH PATH")]
     Pull(PullArgs),
+    /// Let a port of this machine lead to one of a node
+    #[command(
+        override_usage = "arc forward -n NODE [OPTIONS] [LOCAL:]PORT\narc forward -n NODE [OPTIONS] LOCAL:HOST:PORT\narc forward --list\narc forward --stop LOCAL...\narc forward --stop --all"
+    )]
+    Forward(ForwardArgs),
     /// Add, remove and list the machines that arc knows
     #[command(
         subcommand,
@@ -101,6 +107,7 @@ impl Subcommand {
             Self::Status(_) => "status",
             Self::Push(_) => "push",
             Self::Pull(_) => "pull",
+            Self::Forward(_) => "forward",
             Self::Node(_) => "node",
             Self::Skills { .. } => "skills",
             Self::Runner { .. } => "runner",
@@ -278,6 +285,39 @@ pub struct PullArgs {
 
     /// Replace files here even if they are not from an earlier pull
     #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(clap::Args)]
+pub struct ForwardArgs {
+    /// The port of the node, and before it the one here if it is another one. 0
+    /// stands for any that is free. With a host between them, the node connects to
+    /// that one
+    #[arg(value_name = "[LOCAL:][HOST:]PORT")]
+    pub routes: Vec<String>,
+
+    #[arg(short = 'n', long = "node", value_name = "NODE", value_parser = parse_node)]
+    pub node: Option<String>,
+
+    /// Listen at this address of this machine, so that others can reach the port as
+    /// well [default: localhost only]
+    #[arg(long, value_name = "ADDRESS")]
+    pub listen: Option<IpAddr>,
+
+    /// List the forwards that are there
+    #[arg(long, conflicts_with_all = ["routes", "node", "listen", "stop", "all", "force"])]
+    pub list: bool,
+
+    /// End the forwards that have these ports here
+    #[arg(long, conflicts_with_all = ["node", "listen"])]
+    pub stop: bool,
+
+    /// End every forward of this session
+    #[arg(long, requires = "stop", conflicts_with = "routes")]
+    pub all: bool,
+
+    /// Also end one of another session
+    #[arg(long, requires = "stop", conflicts_with = "all")]
     pub force: bool,
 }
 

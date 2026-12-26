@@ -323,7 +323,7 @@ mod tests {
         mark(b"");
         mark(b"Welcome!\nYou have mail");
         mark(b"\n\0arc runner");
-        mark(b"\n\0arc runner\0");
+        mark(b"\n\0arc runner\0\t");
         mark(&[b'\n'; 5000]);
         assert!(!skip_noise(&mut &b"bash: no such file\n"[..]).unwrap());
     }

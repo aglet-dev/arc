@@ -8,6 +8,7 @@ use arc::client::{Connection, Failure, How, open_installed};
 use arc::config::{Node, Nodes};
 use arc::deploy;
 use arc::files;
+use arc::forward;
 use arc::model::{Error, ErrorCode, VERSION, exit, printable, printable_name};
 use arc::request::{Leave, Looked, Machine, Refresh, Reply, Request};
 use arc::transport::{Reuse, Ssh};
@@ -455,7 +456,16 @@ fn ls(context: &Context) -> Result<Response, Error> {
 fn rm(context: &Context, args: NodeRmArgs) -> Result<Response, Error> {
     let name = &args.name;
     let node = find(name)?;
+    let mut forwards = forward::list()?;
+    forwards.retain(|forward| forward.node == *name);
     if !args.force {
+        if let [first, ..] = &forwards[..] {
+            let message = format!(
+                "a port still leads there: {first}\nto close it: {}",
+                context.command(&format!("forward --stop {}", first.port))
+            );
+            return Err(Error::new(ErrorCode::Running, message));
+        }
         let anyway = format!("to forget it all the same: arc node rm {name} --force");
         let running = jobs::running(context, name, &node).map_err(|error| {
             let message = format!("cannot tell whether jobs run on {name}: {error}\n{anyway}");
@@ -465,6 +475,9 @@ fn rm(context: &Context, args: NodeRmArgs) -> Result<Response, Error> {
             let message = format!("jobs still run on {name}: {}\n{anyway}", running.join(", "));
             return Err(Error::new(ErrorCode::Running, message));
         }
+    }
+    for forward in &forwards {
+        forward::close(forward)?;
     }
     Nodes::update(|nodes| Ok(nodes.nodes.remove(name)))?;
     #[derive(Serialize)]

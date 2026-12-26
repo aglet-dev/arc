@@ -2,6 +2,7 @@
 //! printed.
 
 pub mod files;
+pub mod forward;
 pub mod jobs;
 pub mod node;
 

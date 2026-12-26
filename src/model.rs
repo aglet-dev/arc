@@ -43,8 +43,10 @@ pub enum ErrorCode {
     NotFound,
     /// A job with this name still runs, or a push into the same directory.
     Running,
-    /// Another program has the port that a job is to listen on.
+    /// Another program has the port that a job or a forward is to listen on.
     Port,
+    /// The ssh server of the node forwards no connection to this port.
+    Forward,
     /// The job belongs to another session.
     Owner,
     /// Files were changed on the side that they are written to.

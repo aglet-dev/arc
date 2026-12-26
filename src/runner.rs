@@ -241,7 +241,7 @@ fn push(request: &Push, to: &Sender, from: &mut Receiver) -> Result<Pushed, Erro
     }
     if !request.is_dry_run {
         sending(to.send(&Reply::Wanted(plan.wanted.clone())))?;
-        let source = Some(request.source.clone()).filter(|_| request.file.is_none());
+        let source = request.file.is_none().then(|| request.source.clone());
         let keeps_others = request.file.is_some();
         match plan.wanted.is_empty() {
             true => destination.write(&plan, &mut io::empty(), source, keeps_others)?,

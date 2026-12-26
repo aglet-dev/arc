@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use arc::model::{Envelope, Error, exit};
-use arc::{deploy, remote_env, runner, survival};
+use arc::{deploy, forward, remote_env, runner, survival};
 use clap::error::ErrorKind;
 use clap::{Command, FromArgMatches};
 use cli::{Cli, Subcommand};
@@ -41,6 +41,7 @@ fn main() -> ExitCode {
 fn hidden(args: &[OsString]) -> Option<ExitCode> {
     let argument = |index: usize| args.get(index).cloned();
     let result = match args.get(1)?.to_str()? {
+        forward::COMMAND => return Some(forward::main(args.get(2).and_then(|it| it.to_str()))),
         remote_env::COMMAND => remote_env::main(argument(2)).map_err(|error| error.to_string()),
         survival::COMMAND => survival::main(argument(2)).map_err(|error| error.to_string()),
         deploy::INSTALL => {
@@ -75,6 +76,7 @@ fn execute(cli: Cli, has_dashes: bool) -> ExitCode {
         Subcommand::Status(args) => commands::jobs::status(&context, args),
         Subcommand::Push(args) => commands::files::push(&context, args),
         Subcommand::Pull(args) => commands::files::pull(&context, args),
+        Subcommand::Forward(args) => commands::forward::forward(&context, args),
         Subcommand::Node(command) => commands::node::node(&context, command),
         Subcommand::Skills { command } => skill(command.as_deref(), cli.json),
         Subcommand::Runner { jobs, .. } => return runner::main(jobs),

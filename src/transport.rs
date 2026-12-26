@@ -5,12 +5,15 @@
 //! it. `arc` never sees a password or a key.
 
 use std::ffi::OsString;
+use std::fmt;
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
 
 use crate::files;
 use crate::model::{Error, ErrorCode, printable};
@@ -31,6 +34,31 @@ pub enum Reuse {
     Shared,
     /// One of its own. What was there before may be dead.
     Fresh,
+}
+
+/// A port of a machine, as another one names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    pub host: String,
+    pub port: u16,
+}
+
+/// `localhost:8080` or `[::1]:8080`
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.host.contains(':') {
+            true => write!(f, "[{}]:{}", self.host, self.port),
+            false => write!(f, "{}:{}", self.host, self.port),
+        }
+    }
+}
+
+/// Whether something listens at a port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answers {
+    Yes,
+    /// The reason, such as `Connection refused`.
+    No(String),
 }
 
 /// A machine as `ssh` knows it.
@@ -59,6 +87,69 @@ impl Ssh {
     /// Starts a program there. The text is for a shell that nobody knows, so it
     /// has to be one that all of them understand in the same way.
     pub fn start(&self, command: &str, reuse: Reuse, compress: bool) -> Result<Stream, Error> {
+        let mut ssh = self.command(reuse, "ERROR")?;
+        if compress {
+            ssh.args(["-o", "Compression=yes"]);
+        }
+        ssh.arg("--").arg(&self.destination).arg(command);
+        // A Ctrl-C is for `arc`, which still has something to say then.
+        std::os::unix::process::CommandExt::process_group(&mut ssh, 0);
+        self.spawn(ssh)
+    }
+
+    /// Connects to a port that this machine can reach. The stream is that of the
+    /// connection.
+    pub fn connect(&self, target: &Target) -> Result<Stream, Error> {
+        self.connect_with(target, Reuse::Shared, "ERROR")
+    }
+
+    fn connect_with(&self, target: &Target, reuse: Reuse, log: &str) -> Result<Stream, Error> {
+        let mut ssh = self.command(reuse, log)?;
+        ssh.args(["-W", &target.to_string()]);
+        ssh.arg("--").arg(&self.destination);
+        self.spawn(ssh)
+    }
+
+    /// Whether something answers at a port that this machine can reach.
+    pub fn probe(&self, target: &Target, limit: Duration) -> Result<Answers, Error> {
+        // Only a connection of its own tells why it does not, and only at this
+        // level it tells that it does.
+        let mut stream = self.connect_with(target, Reuse::Fresh, "DEBUG2")?;
+        let start = Instant::now();
+        loop {
+            let has_ended = !matches!(stream.process.child.try_wait(), Ok(None));
+            if has_ended {
+                stream.process.finish_listening();
+            }
+            let said = stream.process.said();
+            if said.contains(": open confirm") {
+                return Ok(Answers::Yes);
+            }
+            if let Some((_, reason)) = said.split_once(": open failed: ") {
+                let reason = reason.lines().next().unwrap_or_default().trim();
+                if let Some(reason) = reason.strip_prefix("connect failed: ") {
+                    return Ok(Answers::No(reason.to_owned()));
+                }
+                let message = format!(
+                    "the ssh server there forwards no connection to {target}: {reason}\nits \
+                     sshd_config decides that, with AllowTcpForwarding and PermitOpen"
+                );
+                return Err(Error::new(ErrorCode::Forward, message));
+            }
+            if has_ended {
+                let is_reason = |line: &&str| !line.starts_with("debug");
+                let said: Vec<&str> = said.lines().filter(is_reason).collect();
+                return Err(explain(&self.destination, &said.join("\n")));
+            }
+            if start.elapsed() > limit {
+                return Err(Error::new(ErrorCode::Unreachable, "no answer in time"));
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The options that hold for every connection.
+    fn command(&self, reuse: Reuse, log: &str) -> Result<Command, Error> {
         let mut ssh = Command::new("ssh");
         ssh.args(["-T", "-o", "BatchMode=yes"])
             .arg("-o")
@@ -66,17 +157,16 @@ impl Ssh {
             .args(["-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"])
             // These are for people who log in, or would get in the way.
             .args(["-o", "RemoteCommand=none", "-o", "ClearAllForwardings=yes"])
-            .args(["-o", "LogLevel=ERROR"]);
-        if compress {
-            ssh.args(["-o", "Compression=yes"]);
-        }
-        ssh.args(self.sharing(reuse)?);
-        ssh.arg("--").arg(&self.destination).arg(command);
+            .arg("-o")
+            .arg(format!("LogLevel={log}"))
+            .args(self.sharing(reuse)?);
+        Ok(ssh)
+    }
+
+    fn spawn(&self, mut ssh: Command) -> Result<Stream, Error> {
         ssh.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        // A Ctrl-C is for `arc`, which still has something to say then.
-        std::os::unix::process::CommandExt::process_group(&mut ssh, 0);
         let mut child = ssh.spawn().map_err(cannot_start)?;
         let to = child.stdin.take().expect("it was asked for");
         let from = child.stdout.take().expect("it was asked for");
@@ -199,6 +289,11 @@ impl Drop for Process {
 }
 
 impl Process {
+    /// Waits until it has ended, for as long as that takes.
+    pub fn wait(&mut self) {
+        let _ = self.child.wait();
+    }
+
     /// Waits until it has ended, and ends it if that takes too long.
     pub fn end(&mut self, limit: Duration) -> End {
         let start = Instant::now();
@@ -213,6 +308,15 @@ impl Process {
                 }
             }
         };
+        self.finish_listening();
+        End {
+            code,
+            said: self.said().trim().to_owned(),
+        }
+    }
+
+    /// Takes in what `ssh` has said before it ended.
+    fn finish_listening(&mut self) {
         // The connection that stays behind can still hold this stream.
         if let Some(listener) = self.listener.take() {
             let start = Instant::now();
@@ -220,12 +324,11 @@ impl Process {
                 thread::sleep(Duration::from_millis(1));
             }
         }
+    }
+
+    fn said(&self) -> String {
         let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
-        let said = printable(&String::from_utf8_lossy(&said));
-        End {
-            code,
-            said: said.trim().to_owned(),
-        }
+        printable(&String::from_utf8_lossy(&said))
     }
 
     /// Why there is no connection. `None` if `ssh` has done its part, and the

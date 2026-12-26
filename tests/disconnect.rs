@@ -46,8 +46,10 @@ fn end(mut child: Child) -> Output {
     }
 }
 
-fn has_begun(bench: &Bench) -> bool {
-    bench.far.join("begun").exists()
+/// Waits until the job runs, and until `arc` has been told so, a moment later.
+fn begins(bench: &Bench) {
+    until("the job begins", || bench.far.join("begun").exists());
+    thread::sleep(Duration::from_millis(500));
 }
 
 fn signal(child: &Child, signal: i32) {
@@ -69,7 +71,7 @@ fn has_result(bench: &Bench, job: &str) {
 fn a_connection_that_breaks_is_made_anew() {
     let bench = Bench::new();
     let child = start(job(&bench));
-    until("the job begins", || has_begun(&bench));
+    begins(&bench);
     bench.gate.cut();
     let output = end(child).failed(3).says("step 3").says("exit=3");
     assert!(output.took < Duration::from_secs(6), "{output:?}");
@@ -80,7 +82,7 @@ fn a_connection_that_breaks_is_made_anew() {
 fn a_network_that_stays_away_leaves_the_job_alone() {
     let bench = Bench::new();
     let child = start(job(&bench));
-    until("the job begins", || has_begun(&bench));
+    begins(&bench);
     bench.gate.close();
     let output = end(child).failed(75);
     assert_eq!(
@@ -96,7 +98,7 @@ fn a_network_that_stays_away_leaves_the_job_alone() {
 fn a_cable_that_is_pulled_out_is_noticed() {
     let bench = Bench::new();
     let child = start(job(&bench));
-    until("the job begins", || has_begun(&bench));
+    begins(&bench);
     bench.gate.freeze();
     // Nobody is told, so it takes a while.
     let output = end(child).failed(75).says("connection lost");
@@ -110,7 +112,7 @@ fn a_signal_ends_arc_and_not_the_job() {
     for (number, name) in [(libc::SIGTERM, "TERM"), (libc::SIGINT, "INT")] {
         let bench = Bench::new();
         let child = start(job(&bench));
-        until("the job begins", || has_begun(&bench));
+        begins(&bench);
         thread::sleep(Duration::from_millis(200));
         signal(&child, number);
         end(child)
@@ -127,7 +129,7 @@ fn a_signal_ends_arc_and_not_the_job() {
 fn a_killed_client_is_no_loss() {
     let bench = Bench::new();
     let child = start(job(&bench));
-    until("the job begins", || has_begun(&bench));
+    begins(&bench);
     signal(&child, libc::SIGKILL);
     end(child);
     bench.arc(&["status", "box"]).ok().says("#1 running");

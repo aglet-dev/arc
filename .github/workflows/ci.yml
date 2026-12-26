@@ -170,10 +170,19 @@ jobs:
         run: |
           sudo launchctl enable system/com.openssh.sshd
           sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist || true
-          cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
+          sudo dseditgroup -o edit -a "$USER" -t user com.apple.access_ssh || true
+          (echo; cat ~/.ssh/id_ed25519.pub) >> ~/.ssh/authorized_keys
+          chmod 700 ~/.ssh
           chmod 600 ~/.ssh/authorized_keys
           mkdir ~/tools
           cp greet ~/tools/
           echo 'PATH=$HOME/tools:$PATH' >> ~/.zshrc
           ssh-keyscan localhost > ~/.ssh/known_hosts
+          if ! ssh -v -o BatchMode=yes localhost true 2> said; then
+            cat said
+            ls -lde@ ~ ~/.ssh ~/.ssh/*
+            grep -vE '^(#|$)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*
+            log show --last 2m --predicate 'process BEGINSWITH "sshd"' | tail -30
+            exit 1
+          fi
           tools/try-machine.sh target/debug/arc "$USER@localhost"

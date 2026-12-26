@@ -36,6 +36,7 @@ if [ -n "${NEEDS_LINGER:-}" ]; then
 fi
 "$arc" node add box "$destination"
 "$arc" node doctor box
+"$arc" run -n box --shell 'echo "PATH is $PATH"; ls -a'
 "$arc" run -n box -- greet "a  b" '$HOME' | tee /dev/stderr | grep -qF 'hello a  b $HOME' ||
     fail "the program of the login shell was not found, or got something else"
 
@@ -44,11 +45,11 @@ fi
 log_out
 sleep 4
 code=0
-said=$("$arc" wait box#2) || code=$?
+said=$("$arc" wait box#3) || code=$?
 echo "$said"
 [ "$code" = 3 ] || fail "the exit code is $code"
 echo "$said" | grep -q finished || fail "the output is not whole"
-"$arc" status box | tee /dev/stderr | grep -q "service #3 running" || fail "the service is gone"
+"$arc" status box | tee /dev/stderr | grep -q "service #4 running" || fail "the service is gone"
 "$arc" stop box --all
 
 mkdir -p try-machine && echo one > try-machine/a

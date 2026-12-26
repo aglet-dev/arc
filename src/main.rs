@@ -73,6 +73,8 @@ fn execute(cli: Cli, has_dashes: bool) -> ExitCode {
         Subcommand::Log(args) => commands::jobs::log(&context, args),
         Subcommand::Stop(args) => commands::jobs::stop(&context, args),
         Subcommand::Status(args) => commands::jobs::status(&context, args),
+        Subcommand::Push(args) => commands::files::push(&context, args),
+        Subcommand::Pull(args) => commands::files::pull(&context, args),
         Subcommand::Node(command) => commands::node::node(&context, command),
         Subcommand::Skills { command } => skill(command.as_deref(), cli.json),
         Subcommand::Runner { jobs, .. } => return runner::main(jobs),

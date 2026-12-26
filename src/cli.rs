@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use arc::config::check_name;
-use arc::names::{JobName, LogName, new_job};
+use arc::names::{JobName, LogName, RemotePath, new_job};
 use ash::config::{parse_duration, parse_limit};
 use clap::{Arg, Command, CommandFactory, Parser};
 
@@ -61,6 +61,12 @@ pub enum Subcommand {
     /// Show whether nodes answer, and what runs there
     #[command(override_usage = "arc status [OPTIONS] [NODE]\narc status [OPTIONS] JOB")]
     Status(StatusArgs),
+    /// Copy what has changed in a directory, or a single file, to a node
+    #[command(override_usage = "arc push [OPTIONS] PATH NODE:PATH")]
+    Push(PushArgs),
+    /// Copy a file or a directory from a node to this machine
+    #[command(override_usage = "arc pull [OPTIONS] NODE:PATH PATH")]
+    Pull(PullArgs),
     /// Add, remove and list the machines that arc knows
     #[command(
         subcommand,
@@ -93,6 +99,8 @@ impl Subcommand {
             Self::Log(_) => "log",
             Self::Stop(_) => "stop",
             Self::Status(_) => "status",
+            Self::Push(_) => "push",
+            Self::Pull(_) => "pull",
             Self::Node(_) => "node",
             Self::Skills { .. } => "skills",
             Self::Runner { .. } => "runner",
@@ -224,6 +232,53 @@ pub struct StatusArgs {
     /// Also the jobs of other sessions
     #[arg(long)]
     pub all_sessions: bool,
+}
+
+#[derive(clap::Args)]
+pub struct PushArgs {
+    /// The directory or the file here
+    #[arg(value_name = "PATH")]
+    pub from: PathBuf,
+
+    /// The node, and the directory or the file there. A relative path counts from
+    /// the workdir of the node
+    #[arg(value_name = "NODE:PATH", value_parser = RemotePath::parse)]
+    pub to: RemotePath,
+
+    /// Also push ignored files that match this pattern, written like a line of
+    /// .gitignore. Can be repeated
+    #[arg(long, value_name = "PATTERN")]
+    pub include: Vec<String>,
+
+    /// Leave out files that match this pattern, even if --include has them. Can be
+    /// repeated
+    #[arg(long, value_name = "PATTERN")]
+    pub exclude: Vec<String>,
+
+    /// Only print what would change
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Replace and delete files there even if they were changed on the node
+    #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(clap::Args)]
+pub struct PullArgs {
+    /// The node, and the file or the directory there. A relative path counts from
+    /// the workdir of the node
+    #[arg(value_name = "NODE:PATH", value_parser = RemotePath::parse)]
+    pub from: RemotePath,
+
+    /// Where to put it here. If it is a file and this is a directory, it goes into
+    /// that
+    #[arg(value_name = "PATH")]
+    pub to: PathBuf,
+
+    /// Replace files here even if they are not from an earlier pull
+    #[arg(long)]
+    pub force: bool,
 }
 
 /// A job, for commands that take a node in the same place.

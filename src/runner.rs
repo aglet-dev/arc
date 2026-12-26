@@ -6,14 +6,20 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
 
+use ash::text::Text;
+
 use crate::deploy;
 use crate::files;
 use crate::jobs::Jobs;
-use crate::model::Error;
+use crate::model::{Error, ErrorCode};
 use crate::proto::{Hello, MARK, PROTOCOL, Receiver, Sender, read_message};
 use crate::remote_env;
-use crate::request::{Answer, Machine, Refresh, Reply, Request, Run};
+use crate::request::{
+    Answer, Found, Machine, Pull, Push, Pushed, Refresh, Reply, Request, Run, batches,
+};
 use crate::survival;
+use crate::sync::{self, Destination, Pieces};
+use crate::tree::{self, Entry};
 
 /// `arc runner --stdio`
 pub fn main(starts_jobs: bool) -> ExitCode {
@@ -97,6 +103,17 @@ fn answer(
             let jobs = Jobs::open(request.context.clone())?;
             Reply::Answer(jobs.stop(&request)?)
         }
+        Request::Push(request) => {
+            to.keep_alive();
+            let mut from = Receiver::new(from);
+            Reply::Pushed(push(&request, to, &mut from)?)
+        }
+        Request::Pull(request) => {
+            to.keep_alive();
+            let mut from = Receiver::new(from);
+            pull(&request, to, &mut from)?;
+            return Ok(None);
+        }
         Request::Status(request) => {
             end_with(to, from);
             let jobs = Jobs::open(request.context.clone())?;
@@ -147,37 +164,143 @@ fn run(request: Run, to: &Sender, from: impl Read + Send + 'static) -> Result<An
     Ok(answer)
 }
 
-/// Sends a log in pieces of a good size.
-struct Pieces<'a> {
-    to: &'a Sender,
-    waiting: Vec<u8>,
-}
+// ----- Files -----
 
-impl<'a> Pieces<'a> {
-    const SIZE: usize = 64 << 10;
-
-    fn new(to: &'a Sender) -> Self {
-        Self {
-            to,
-            waiting: Vec::new(),
+fn receive_entries(from: &mut Receiver) -> Result<Vec<Entry>, Error> {
+    let mut entries = Vec::new();
+    loop {
+        let batch: Vec<Entry> = from.message(None).map_err(|_| broken_off())?;
+        if batch.is_empty() {
+            return Ok(entries);
         }
+        entries.extend(batch);
     }
 }
 
-impl Write for Pieces<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.waiting.extend(bytes);
-        if self.waiting.len() >= Self::SIZE {
-            self.flush()?;
-        }
-        Ok(bytes.len())
-    }
+fn broken_off() -> Error {
+    Error::new(ErrorCode::Unreachable, "the connection was lost")
+}
 
-    fn flush(&mut self) -> io::Result<()> {
-        let waiting = std::mem::take(&mut self.waiting);
-        match waiting.is_empty() {
-            true => Ok(()),
-            false => self.to.data(&waiting),
+fn sending(result: io::Result<()>) -> Result<(), Error> {
+    result.map_err(|_| broken_off())
+}
+
+fn push(request: &Push, to: &Sender, from: &mut Receiver) -> Result<Pushed, Error> {
+    let mut entries = receive_entries(from)?;
+    let home = files::home()?;
+    let workdir = files::expand(request.context.workdir.as_ref(), &home, &home);
+    let given = files::expand(request.dir.as_ref(), &home, &workdir);
+    let mut given = sync::real_path(&given)?;
+    if let Some(name) = &request.file {
+        if given.is_dir() || request.dir.ends_with('/') {
+            given.push(name);
+        }
+        let root = sync::root_of(&given)?;
+        let path = given.strip_prefix(&root).unwrap_or(&given).to_owned();
+        for entry in &mut entries {
+            entry.path = Text(path.clone().into_os_string());
+        }
+        given = root;
+    }
+    let mut destination = Destination::open(given)?;
+    let gone = match request.file {
+        Some(_) => Vec::new(),
+        None => {
+            let others = destination.others(&entries);
+            sending(to.send(&Reply::Others(others.clone())))?;
+            let are_there: Vec<bool> = from.message(None).map_err(|_| broken_off())?;
+            let others = others.into_iter().zip(are_there);
+            let gone = others.filter(|(_, is_there)| !is_there);
+            gone.map(|(path, _)| path).collect()
+        }
+    };
+    let elsewhere = destination.is_from_elsewhere(&request.source).cloned();
+    let plan = destination.plan(entries, gone)?;
+    if !request.is_forced {
+        if let Some(conflict) = plan.conflict("on the node since the last push") {
+            return Err(conflict);
+        }
+        if let Some(before) = elsewhere.filter(|_| !plan.delete.is_empty()) {
+            let message = format!(
+                "nothing was written: the last push into {} came from {} on {}, and has files \
+                 that are not in this one:{}\nto delete them there: --force",
+                tree::shown(&destination.root),
+                before.path,
+                before.host,
+                tree::some(plan.delete.iter().map(Text::as_path))
+            );
+            return Err(Error::new(ErrorCode::Conflict, message));
         }
     }
+    let jobs = Jobs::open(request.context.clone())?;
+    let running = jobs.running_in(&destination.root);
+    let mut notes = Vec::new();
+    if !running.is_empty() && !plan.is_nothing() {
+        let running = running.join(", ");
+        notes.push(format!("a job runs in this directory: {running}"));
+    }
+    if !request.is_dry_run {
+        sending(to.send(&Reply::Wanted(plan.wanted.clone())))?;
+        let source = Some(request.source.clone()).filter(|_| request.file.is_none());
+        let keeps_others = request.file.is_some();
+        match plan.wanted.is_empty() {
+            true => destination.write(&plan, &mut io::empty(), source, keeps_others)?,
+            false => {
+                let mut incoming = sync::incoming(from).map_err(|_| broken_off())?;
+                destination.write(&plan, &mut incoming, source, keeps_others)?;
+            }
+        }
+    }
+    Ok(Pushed {
+        dir: destination.root.to_string_lossy().into_owned(),
+        summary: plan.summary(),
+        notes,
+    })
+}
+
+fn pull(request: &Pull, to: &Sender, from: &mut Receiver) -> Result<(), Error> {
+    let home = files::home()?;
+    let workdir = files::expand(request.context.workdir.as_ref(), &home, &home);
+    let path = files::expand(request.path.as_ref(), &home, &workdir);
+    let metadata = path.metadata().map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => {
+            let message = format!("there is no {}", tree::shown(&path));
+            Error::new(ErrorCode::NotFound, message)
+        }
+        _ => files::cannot_use(&path, &error),
+    })?;
+    let is_directory = metadata.is_dir();
+    // A link to a file is taken for the file.
+    let path = path
+        .canonicalize()
+        .map_err(|error| files::cannot_use(&path, &error))?;
+    let (root, paths) = match is_directory {
+        true => (path.clone(), tree::list_all(&path)?),
+        false => {
+            let name = path.file_name().unwrap_or_default();
+            let folder = path.parent().unwrap_or(&path).to_owned();
+            (folder, vec![name.into()])
+        }
+    };
+    let (entries, notes) = tree::scan(&root, paths, None)?;
+    if !is_directory && entries.is_empty() {
+        let message = format!("{} is neither a file nor a directory", tree::shown(&path));
+        return Err(Error::new(ErrorCode::Path, message));
+    }
+    sending(to.send(&Reply::Found(Found {
+        is_directory,
+        notes,
+    })))?;
+    for batch in batches(&entries) {
+        sending(to.send(&batch))?;
+    }
+    let wanted: Vec<u32> = from.message(None).map_err(|_| broken_off())?;
+    let wanted: Vec<&Entry> = wanted
+        .iter()
+        .filter_map(|index| entries.get(*index as usize))
+        .collect();
+    if !wanted.is_empty() {
+        sending(sync::send(&root, &wanted, to).map(drop))?;
+    }
+    Ok(())
 }

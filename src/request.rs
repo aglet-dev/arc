@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::model::Error;
+use crate::sync::{Source, Summary};
+use crate::tree::Entry;
 
 /// The first message after the greeting. There is one for each connection, and pings
 /// before it.
@@ -35,6 +37,28 @@ pub enum Request {
     Log(Log),
     Stop(Stop),
     Status(Status),
+    /// Messages with entries follow, and an empty one.
+    Push(Push),
+    Pull(Pull),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Push {
+    pub context: Context,
+    pub dir: String,
+    /// A single file, which has this name here. `dir` is then where it goes, or a
+    /// directory to put it into.
+    pub file: Option<String>,
+    pub source: Source,
+    pub is_forced: bool,
+    /// Only tells what would change.
+    pub is_dry_run: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pull {
+    pub context: Context,
+    pub path: String,
 }
 
 /// Who asks, about which node, and how to print the answer.
@@ -191,6 +215,36 @@ pub enum Reply {
         run: u64,
     },
     Answer(Answer),
+    /// Files that an earlier push has written. The client answers which of them it
+    /// still has.
+    Others(Vec<Text>),
+    /// The content of these is needed, by their places in the list.
+    Wanted(Vec<u32>),
+    Pushed(Pushed),
+    /// What is at the path of a pull. Messages with entries follow, and an empty
+    /// one. The client answers which of them it needs.
+    Found(Found),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pushed {
+    /// The whole path.
+    pub dir: String,
+    pub summary: Summary,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Found {
+    pub is_directory: bool,
+    pub notes: Vec<String>,
+}
+
+/// So many entries go into a message.
+pub const BATCH: usize = 5000;
+
+pub fn batches(entries: &[Entry]) -> impl Iterator<Item = &[Entry]> {
+    entries.chunks(BATCH).chain(std::iter::once(&[][..]))
 }
 
 /// What a command prints, made on the other side.

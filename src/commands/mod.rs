@@ -1,6 +1,7 @@
 //! The commands of `arc`, one after the other: from their options to what is
 //! printed.
 
+pub mod files;
 pub mod jobs;
 pub mod node;
 

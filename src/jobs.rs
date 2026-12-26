@@ -632,6 +632,16 @@ impl Jobs {
         })
     }
 
+    /// The names of jobs that run somewhere below a directory.
+    pub fn running_in(&self, dir: &Path) -> Vec<String> {
+        let is_there =
+            |known: &Known| known.run.is_running() && Path::new(&known.run.dir).starts_with(dir);
+        self.all()
+            .filter(is_there)
+            .map(|known| known.title())
+            .collect()
+    }
+
     // ----- What nobody needs any more -----
 
     /// Whether a build has jobs that it looks after.

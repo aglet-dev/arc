@@ -138,7 +138,9 @@ pub fn load<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Error> {
 pub fn lock(path: &Path, waits: bool) -> Result<Option<File>, Error> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(false).mode(0o600);
-    let file = options.open(path).map_err(|error| cannot_use(path, &error))?;
+    let file = options
+        .open(path)
+        .map_err(|error| cannot_use(path, &error))?;
     if waits {
         file.lock().map_err(|error| cannot_use(path, &error))?;
         return Ok(Some(file));

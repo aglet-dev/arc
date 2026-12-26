@@ -16,23 +16,42 @@ fn the_result_is_that_of_the_command() {
     assert!(output.out.starts_with(&head), "{output:?}");
     assert!(output.out.ends_with("\nhi\n"), "{output:?}");
     assert_eq!(output.error, "");
-    run(&bench, &["--", "sh", "-c", "exit 7"]).failed(7).says("#2").says("exit=7");
+    run(&bench, &["--", "sh", "-c", "exit 7"])
+        .failed(7)
+        .says("#2")
+        .says("exit=7");
     run(&bench, &["echo a && false"]).failed(1).says("\na\n");
-    run(&bench, &["--shell", "echo $((1+1)); kill -9 $$"]).failed(137).says("\n2\n").says("signal=SIGKILL");
+    run(&bench, &["--shell", "echo $((1+1)); kill -9 $$"])
+        .failed(137)
+        .says("\n2\n")
+        .says("signal=SIGKILL");
     run(&bench, &["--", "no-such-program"])
         .failed(127)
         .says("command not found")
         .says("`arc node refresh box`");
-    run(&bench, &["--timeout", "300ms", "--", "sleep", "60"]).failed(124).says("timeout");
+    run(&bench, &["--timeout", "300ms", "--", "sleep", "60"])
+        .failed(124)
+        .says("timeout");
 }
 
 #[test]
 fn nothing_runs_if_something_is_wrong() {
     let bench = Bench::new();
-    bench.arc(&["run", "--", "true"]).failed(125).says("name the node with -n; there is box");
-    bench.arc(&["run", "-n", "bo", "--", "true"]).failed(125).says("no node is called 'bo'");
-    run(&bench, &["echo $HOME"]).failed(125).says("--shell 'echo $HOME'").says("nothing was run");
-    run(&bench, &["-C", "gone", "--", "true"]).failed(125).says("no such directory: gone (in ");
+    bench
+        .arc(&["run", "--", "true"])
+        .failed(125)
+        .says("name the node with -n; there is box");
+    bench
+        .arc(&["run", "-n", "bo", "--", "true"])
+        .failed(125)
+        .says("no node is called 'bo'");
+    run(&bench, &["echo $HOME"])
+        .failed(125)
+        .says("--shell 'echo $HOME'")
+        .says("nothing was run");
+    run(&bench, &["-C", "gone", "--", "true"])
+        .failed(125)
+        .says("no such directory: gone (in ");
     let near = format!("{}/api", bench.near.display());
     run(&bench, &["-C", &near, "--", "true"])
         .failed(125)
@@ -50,7 +69,10 @@ fn a_directory_counts_from_the_workdir() {
     let text = std::fs::read_to_string(&nodes).unwrap() + "workdir = \"~/work\"\n";
     std::fs::write(&nodes, text).unwrap();
     for dir in ["api", "~/work/api", "../work/api"] {
-        run(&bench, &["-C", dir, "--", "ls"]).ok().says("/far/work/api exit=0").says("\nfile\n");
+        run(&bench, &["-C", dir, "--", "ls"])
+            .ok()
+            .says("/far/work/api exit=0")
+            .says("\nfile\n");
     }
 }
 
@@ -58,11 +80,30 @@ fn a_directory_counts_from_the_workdir() {
 #[test]
 fn arguments_arrive_as_they_are() {
     let odd = [
-        "a b", "", "'", "\"", "$HOME", "`id`", "a\nb", "漢字 é 🦀", "\\", "*", "~", "-n", "--json",
-        "!x", "#", "{a,b}", "a;b", "&&", "\t",
+        "a b",
+        "",
+        "'",
+        "\"",
+        "$HOME",
+        "`id`",
+        "a\nb",
+        "漢字 é 🦀",
+        "\\",
+        "*",
+        "~",
+        "-n",
+        "--json",
+        "!x",
+        "#",
+        "{a,b}",
+        "a;b",
+        "&&",
+        "\t",
     ];
     let shells = ["bash", "zsh", "fish"].map(|name| {
-        let found = std::process::Command::new(name).args(["-c", "true"]).output();
+        let found = std::process::Command::new(name)
+            .args(["-c", "true"])
+            .output();
         found.is_ok().then(|| find(name))
     });
     for shell in shells.into_iter().flatten() {
@@ -88,12 +129,17 @@ fn variables_have_an_order() {
     let nodes = bench.near.join(".config/arc/nodes.toml");
     let text = std::fs::read_to_string(&nodes).unwrap() + "env = { A = \"node\", B = \"node\" }\n";
     std::fs::write(&nodes, text).unwrap();
-    bench.put(".bash_profile", "export A=login B=login C=login PATH=$PATH:~/tools\n");
+    bench.put(
+        ".bash_profile",
+        "export A=login B=login C=login PATH=$PATH:~/tools\n",
+    );
     let tool = bench.put("tools/tool", "#!/bin/sh\necho $A $B $C ${NEAR-none}\n");
     std::fs::set_permissions(tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let mut command = bench.command(&["run", "-n", "box", "A=given tool"]);
     command.env("NEAR", "1");
-    common::finish(command).ok().says("\ngiven node login none\n");
+    common::finish(command)
+        .ok()
+        .says("\ngiven node login none\n");
 }
 
 #[test]
@@ -116,7 +162,10 @@ fn long_output_is_folded_on_the_other_side() {
     assert_eq!(raw.out.lines().count(), 1000);
     let raw = run(&bench, &["--raw", "--", "printf", "a\\033[1mb"]).ok();
     assert_eq!(raw.out, "a\x1b[1mb");
-    bench.arc(&["log", "box#2", "--tail", "3"]).ok().says("Lines 998-1000 of 1000");
+    bench
+        .arc(&["log", "box#2", "--tail", "3"])
+        .ok()
+        .says("Lines 998-1000 of 1000");
 }
 
 #[test]
@@ -130,7 +179,12 @@ fn json_has_everything() {
     assert_eq!(result["run"], 1);
     assert_eq!(result["output"], "hi\n");
     assert_eq!(result["request"].as_str().unwrap().len(), 32);
-    let json = run(&bench, &["--json", "--detach-after", "0", "--", "sleep", "60"]).failed(75).json();
+    let json = run(
+        &bench,
+        &["--json", "--detach-after", "0", "--", "sleep", "60"],
+    )
+    .failed(75)
+    .json();
     assert_eq!(json["next"], json!(["arc", "wait", "box#2"]));
     assert_eq!(json["data"]["results"][0]["status"], "running");
     bench.arc(&["stop", "box", "--all"]).ok();

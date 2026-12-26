@@ -20,7 +20,9 @@ use serde_json::{Value, json};
 
 use super::node::local_home;
 use super::{Context, Response, at, find};
-use crate::cli::{LogArgs, PlaceArgs, RunArgs, StartArgs, StatusArgs, StopArgs, WaitArgs, parse_job};
+use crate::cli::{
+    LogArgs, PlaceArgs, RunArgs, StartArgs, StatusArgs, StopArgs, WaitArgs, parse_job,
+};
 
 const DEFAULT_DETACH_AFTER: Duration = Duration::from_secs(15);
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -279,7 +281,10 @@ fn show(
                          not have started\n"
                     ),
                 };
-                text += &format!("[arc] Wait: `{}`\n", context.command(&format!("wait {shown}")));
+                text += &format!(
+                    "[arc] Wait: `{}`\n",
+                    context.command(&format!("wait {shown}"))
+                );
                 let (run, request) = match &job.job {
                     Job::Number(number) => (Some(*number), None),
                     Job::Request(request) => (None, Some(request.clone())),
@@ -327,14 +332,18 @@ fn show(
         results.push(answer.data);
     }
     // A failure counts more than a job that still runs.
-    let failed = exits.iter().find(|code| !matches!(**code, 0 | exit::RUNNING));
+    let failed = exits
+        .iter()
+        .find(|code| !matches!(**code, 0 | exit::RUNNING));
     let running = exits.iter().find(|code| **code == exit::RUNNING);
     let exit = failed.or(running).copied().unwrap_or(0);
     if context.is_json {
         let data = json!({ "exit_code": exit, "results": results });
         let mut envelope = Envelope::new(command, exit == 0, data);
         envelope.truncated = is_truncated;
-        envelope.next = Some(nexts).filter(|nexts| nexts.len() == 1).map(|mut nexts| nexts.remove(0));
+        envelope.next = Some(nexts)
+            .filter(|nexts| nexts.len() == 1)
+            .map(|mut nexts| nexts.remove(0));
         return Ok(Response::json(&envelope, exit));
     }
     Ok(Response {
@@ -374,9 +383,17 @@ pub fn wait(context: &Context, args: WaitArgs) -> Result<Response, Error> {
                 node: node.clone(),
                 job: Job::Request(request),
             }],
-            _ => return Err(Error::usage("--request needs one node: arc wait NODE --request ID")),
+            _ => {
+                return Err(Error::usage(
+                    "--request needs one node: arc wait NODE --request ID",
+                ));
+            }
         },
-        None => args.jobs.iter().map(|job| parse_job(job)).collect::<Result<_, _>>()?,
+        None => args
+            .jobs
+            .iter()
+            .map(|job| parse_job(job))
+            .collect::<Result<_, _>>()?,
     };
     let limit = args.timeout.unwrap_or(DEFAULT_WAIT);
     let limit = Some(limit).filter(|limit| !limit.is_zero());
@@ -431,7 +448,9 @@ pub fn log(context: &Context, args: LogArgs) -> Result<Response, Error> {
 fn raw(context: &Context, job: &JobName, lines: Option<request::Lines>) -> Result<(), Error> {
     let node = find(&job.node)?;
     let at = at(&job.node);
-    let mut connection = context.connect(&job.node, &node, How::default()).map_err(&at)?;
+    let mut connection = context
+        .connect(&job.node, &node, How::default())
+        .map_err(&at)?;
     let request = Request::Log(request::Log {
         context: context.request(&job.node, &node)?,
         job: job.job.clone(),
@@ -565,7 +584,11 @@ pub fn status(context: &Context, args: StatusArgs) -> Result<Response, Error> {
     let chosen: Vec<(&String, &Node)> = match &args.what {
         Some(name) => {
             nodes.find(name)?;
-            nodes.nodes.iter().filter(|(other, _)| *other == name).collect()
+            nodes
+                .nodes
+                .iter()
+                .filter(|(other, _)| *other == name)
+                .collect()
         }
         None => nodes.nodes.iter().collect(),
     };
@@ -636,3 +659,21 @@ pub fn status(context: &Context, args: StatusArgs) -> Result<Response, Error> {
     })
 }
 
+/// The names of all jobs that run on a node, whoever has started them.
+pub fn running(context: &Context, name: &str, node: &Node) -> Result<Vec<String>, Error> {
+    let mut connection = context.connect(name, node, How::default())?;
+    let request = Request::Status(request::Status {
+        context: context.request(name, node)?,
+        job: None,
+        has_all_sessions: true,
+    });
+    let Reply::Answer(answer) = connection.ask(&request)? else {
+        return Err(connection.why(Lost::Broken));
+    };
+    let jobs = answer.data["jobs"].as_array().cloned().unwrap_or_default();
+    let title = |job: &Value| {
+        let name = job["job"].as_str().map(|name| format!("{name} "));
+        printable(&format!("{}#{}", name.unwrap_or_default(), job["run"]))
+    };
+    Ok(jobs.iter().map(title).collect())
+}

@@ -131,7 +131,16 @@ mod tests {
         assert_eq!(job("linux#12"), expected(Job::Number(12)));
         assert_eq!(job("linux:12"), expected(Job::Number(12)));
         assert_eq!(job("linux:api-1"), expected(Job::Name("api-1".to_owned())));
-        for odd in ["12", "linux", "linux#", "linux#api", "linux:A", "#12", "Linux#1", "a:b#1"] {
+        for odd in [
+            "12",
+            "linux",
+            "linux#",
+            "linux#api",
+            "linux:A",
+            "#12",
+            "Linux#1",
+            "a:b#1",
+        ] {
             assert!(job(odd).is_err(), "{odd}");
         }
         assert!(new_job("linux:12").is_err());

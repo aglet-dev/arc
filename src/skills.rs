@@ -2,8 +2,8 @@
 //! Skill (<https://agentskills.io/specification>): one for the program and one
 //! for each command. The options come from their definition.
 
-use ard::similar;
 use arc::model::Error;
+use ard::similar;
 use clap::{Arg, Command};
 use serde::Serialize;
 

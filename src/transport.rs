@@ -269,7 +269,10 @@ fn explain(destination: &str, said: &str) -> Error {
     let known = [
         ("Connection refused", "connection refused"),
         ("timed out", "connection timed out"),
-        ("Could not resolve hostname", "the name of the host is not known"),
+        (
+            "Could not resolve hostname",
+            "the name of the host is not known",
+        ),
         ("No route to host", "no route to the host"),
         ("Network is unreachable", "the network is unreachable"),
     ];

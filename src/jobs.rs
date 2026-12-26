@@ -223,8 +223,11 @@ impl Jobs {
         command.env = env
             .map(|(name, value)| (name.clone(), value.into()))
             .collect();
-        command.env.push((TAG.to_owned(), wanted.request.clone().into()));
+        command
+            .env
+            .push((TAG.to_owned(), wanted.request.clone().into()));
 
+        checkpoint("before");
         // First of all, so that whoever comes later knows that it has begun.
         let mut entry = Entry {
             schema: 1,
@@ -236,10 +239,12 @@ impl Jobs {
         };
         let file = self.entry_file(&entry.request);
         files::save(&file, &entry)?;
+        checkpoint("registered");
         let run = self.host.start(command).inspect_err(|_| {
             // Nothing runs, and the same request may come again.
             let _ = fs::remove_file(&file);
         })?;
+        checkpoint("started");
         entry.run = Some(run.number);
         // The job runs, whatever goes wrong from here on.
         let _ = files::save(&file, &entry);
@@ -247,6 +252,7 @@ impl Jobs {
             names.insert(name.clone(), entry.request);
             let _ = files::save(&self.state.join("names.json"), &names);
         }
+        checkpoint("noted");
         Ok(run.number)
     }
 
@@ -407,12 +413,13 @@ impl Jobs {
     fn next(&self, words: &[String]) -> Vec<String> {
         let node = &self.context.node;
         let mut next = self.context.words.clone();
-        let words = words.iter().skip(1).map(|word| {
-            match word.starts_with(|c: char| c.is_ascii_digit()) {
-                true => format!("{node}#{word}"),
-                false => word.clone(),
-            }
-        });
+        let words =
+            words.iter().skip(1).map(
+                |word| match word.starts_with(|c: char| c.is_ascii_digit()) {
+                    true => format!("{node}#{word}"),
+                    false => word.clone(),
+                },
+            );
         next.extend(words);
         next
     }
@@ -657,6 +664,23 @@ impl Jobs {
     }
 }
 
+/// Where a test wants a runner to be killed: at the point that a file names. Only
+/// in a build for tests.
+pub fn checkpoint(name: &str) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let Ok(file) = files::state().map(|state| state.join("kill-at")) else {
+        return;
+    };
+    if fs::read_to_string(&file).is_ok_and(|wanted| wanted == name) {
+        // Only once.
+        let _ = fs::remove_file(&file);
+        // SAFETY: takes numbers only.
+        unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+    }
+}
+
 fn lines(lines: Lines) -> ash::embed::Lines {
     match lines {
         Lines::Range(start, end) => ash::embed::Lines::Range(start, end),
@@ -667,7 +691,10 @@ fn lines(lines: Lines) -> ash::embed::Lines {
 /// Whoever has just typed the command need not read it again.
 fn without_command(text: &str) -> String {
     let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
-    if lines.get(1).is_some_and(|line| line.starts_with("[arc] Command: ")) {
+    if lines
+        .get(1)
+        .is_some_and(|line| line.starts_with("[arc] Command: "))
+    {
         lines.remove(1);
     }
     lines.concat()
@@ -695,4 +722,3 @@ fn end(run: &Run) -> String {
         }
     }
 }
-

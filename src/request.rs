@@ -22,9 +22,13 @@ pub enum Request {
     /// Leaves a process behind, to see whether it outlives the connection.
     Leave(Leave),
     /// Whether it is still there. Ends it.
-    Look { process: String },
+    Look {
+        process: String,
+    },
     /// Jobs start in a scope of the user manager of systemd from now on, or not.
-    UseScope { on: bool },
+    UseScope {
+        on: bool,
+    },
     /// Starts a job, unless this very request has done so before, and waits for it.
     Run(Run),
     Wait(Wait),

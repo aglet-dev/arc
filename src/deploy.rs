@@ -78,11 +78,18 @@ impl Platform {
     }
 }
 
+/// The build that the runner has to have. Only a test looks for another one.
+fn version() -> String {
+    let given = std::env::var("ARC_TEST_VERSION").ok();
+    let given = given.filter(|_| cfg!(debug_assertions));
+    given.unwrap_or_else(|| VERSION.to_owned())
+}
+
 /// The command that starts the runner of this build. Every shell knows `~`, and
 /// nothing in it needs quotes.
 pub fn runner_command(starts_jobs: bool) -> String {
     let jobs = if starts_jobs { " --jobs" } else { "" };
-    format!("~/{RUNNERS}/{VERSION}/arc runner --stdio{jobs}")
+    format!("~/{RUNNERS}/{}/arc runner --stdio{jobs}", version())
 }
 
 /// Logs in and asks for the system. This is the first contact with a machine, so
@@ -129,7 +136,9 @@ fn talk(ssh: &Ssh, command: &str, input: Option<&[u8]>) -> Result<(End, String),
         let _ = to.write_all(input);
     }
     let out = answer.recv_timeout(PATIENCE);
-    let end = stream.process.end(Duration::from_secs(u64::from(out.is_ok())));
+    let end = stream
+        .process
+        .end(Duration::from_secs(u64::from(out.is_ok())));
     let out = out.unwrap_or_default();
     match stream.process.failure(&end) {
         Some(error) => Err(error),
@@ -141,9 +150,10 @@ fn talk(ssh: &Ssh, command: &str, input: Option<&[u8]>) -> Result<(End, String),
 pub fn install(ssh: &Ssh, platform: Platform, given: Option<&Path>) -> Result<(), Error> {
     let program = program(platform, given)?;
     let sum = blake3::hash(&program).to_hex();
+    let version = version();
     // Nothing in it means something else within single quotes to any shell.
     let script = format!(
-        "umask 077 && d=\"$HOME/{RUNNERS}/{VERSION}\" && mkdir -p \"$d\" && t=\"$d/.new.$$\" && \
+        "umask 077 && d=\"$HOME/{RUNNERS}/{version}\" && mkdir -p \"$d\" && t=\"$d/.new.$$\" && \
          cat >\"$t\" && chmod 700 \"$t\" && \"$t\" {INSTALL} {sum}; s=$?; rm -f \"$t\"; exit $s"
     );
     let (end, out) = talk(ssh, &format!("sh -c '{script}'"), Some(&program))?;

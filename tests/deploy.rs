@@ -20,7 +20,9 @@ fn is_clean(bench: &Bench) -> bool {
     let folder = bench.runner().parent().unwrap().to_owned();
     fs::read_dir(folder).is_ok_and(|entries| {
         let names = entries.map(|entry| entry.unwrap().file_name());
-        names.into_iter().all(|name| !name.to_string_lossy().starts_with(".new"))
+        names
+            .into_iter()
+            .all(|name| !name.to_string_lossy().starts_with(".new"))
     })
 }
 
@@ -31,7 +33,10 @@ fn a_missing_runner_is_installed_by_any_call() {
         .arc(&["node", "refresh", "box"])
         .ok()
         .says(&format!("installed runner {VERSION} on box"));
-    bench.arc(&["node", "refresh", "box"]).ok().never_says("installed");
+    bench
+        .arc(&["node", "refresh", "box"])
+        .ok()
+        .never_says("installed");
     assert!(is_clean(&bench));
 }
 
@@ -68,7 +73,11 @@ fn release(folder: &Path, sum: Option<&str>) {
     fs::copy(env!("CARGO_BIN_EXE_arc"), version.join(&name).join("arc")).unwrap();
     let archive = format!("{name}.tar.gz");
     let mut tar = Command::new("tar");
-    tar.arg("-czf").arg(version.join(&archive)).arg("-C").arg(&version).arg(&name);
+    tar.arg("-czf")
+        .arg(version.join(&archive))
+        .arg("-C")
+        .arg(&version)
+        .arg(&name);
     finish(tar).ok();
     let sum = sum.map(str::to_owned).unwrap_or_else(|| {
         use sha2::{Digest, Sha256};
@@ -84,10 +93,16 @@ fn a_release_is_only_installed_with_the_right_sum() {
     let refresh = |folder: &str| {
         let releases = bench.near.join(folder);
         let mut command = bench.command(&["node", "refresh", "box"]);
-        command.env("ARC_TEST_RELEASES", format!("file://{}", releases.display()));
+        command.env(
+            "ARC_TEST_RELEASES",
+            format!("file://{}", releases.display()),
+        );
         finish(command)
     };
-    refresh("none").failed(125).says("cannot download").says("--runner-binary");
+    refresh("none")
+        .failed(125)
+        .says("cannot download")
+        .says("--runner-binary");
     release(&bench.near.join("bad"), Some(&"0".repeat(64)));
     refresh("bad").failed(125).says("does not have the sum");
     assert!(!bench.runner().exists());
@@ -125,8 +140,14 @@ fn try_shell(shell: &Path) {
     for file in [".profile", ".zprofile", ".zshenv"] {
         bench.put(file, noise);
     }
-    bench.put(".config/fish/config.fish", "echo noise\nset -gx FROM_RC 1\n");
-    bench.arc(&["node", "refresh", "box"]).ok().says("installed");
+    bench.put(
+        ".config/fish/config.fish",
+        "echo noise\nset -gx FROM_RC 1\n",
+    );
+    bench
+        .arc(&["node", "refresh", "box"])
+        .ok()
+        .says("installed");
     let read = bench.text(".local/state/arc/environment.json");
     assert!(read.contains("FROM_RC"), "{shell}: {read}");
 }

@@ -29,10 +29,7 @@ pub fn main(starts_jobs: bool) -> ExitCode {
     }
 }
 
-fn serve(
-    mut from: impl Read + Send + 'static,
-    to: impl Write + Send + 'static,
-) -> io::Result<()> {
+fn serve(mut from: impl Read + Send + 'static, to: impl Write + Send + 'static) -> io::Result<()> {
     let to = Sender::new(to);
     to.raw(MARK)?;
     to.send(&Hello::own())?;
@@ -117,13 +114,10 @@ fn refresh(request: &Refresh) -> Result<Machine, Error> {
     Ok(Machine {
         has_workdir: workdir.is_dir(),
         workdir: workdir.to_string_lossy().into_owned(),
-        variables: names
-            .map(|(name, _)| name.shown().into_owned())
-            .collect(),
+        variables: names.map(|(name, _)| name.shown().into_owned()).collect(),
         problem: environment.problem,
     })
 }
-
 
 /// Lets the client know that this side is there, and ends this process with the
 /// connection. Only for what may break off at any moment.
@@ -145,6 +139,7 @@ fn run(request: Run, to: &Sender, from: impl Read + Send + 'static) -> Result<An
     let number = jobs.start(&request)?;
     // The client may be gone. The job is not.
     let _ = to.send(&Reply::Started { run: number });
+    crate::jobs::checkpoint("told");
     end_with(to, from);
     let wait = Duration::from_millis(request.wait_ms);
     let mut answer = jobs.wait(number, Some(wait), false)?;

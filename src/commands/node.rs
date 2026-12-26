@@ -14,7 +14,7 @@ use arc::transport::{Reuse, Ssh};
 use ash::text::command_line;
 use serde::Serialize;
 
-use super::{Context, Response, at, find};
+use super::{Context, Response, at, find, jobs};
 use crate::cli::{NodeAddArgs, NodeCommand, NodeRefreshArgs, NodeRmArgs};
 
 /// What `logind` may take to end the processes of a login that is over.
@@ -193,7 +193,8 @@ fn check_survival(ssh: &Ssh) -> Result<(), Error> {
     };
     let by_admin = "an administrator can change that with KillUserProcesses=no in \
                     /etc/systemd/logind.conf";
-    let linger = format!("run this there, and then add the node again: loginctl enable-linger {user}");
+    let linger =
+        format!("run this there, and then add the node again: loginctl enable-linger {user}");
     match survives(true) {
         // Without a login, the user manager itself ends after some seconds.
         Ok(looked) if looked.is_alive && looked.lingers != Some(true) => refused(
@@ -208,9 +209,10 @@ fn check_survival(ssh: &Ssh) -> Result<(), Error> {
             refused("a scope of systemd does not change that", &linger)
         }
         Ok(_) => refused("a scope of systemd does not change that", by_admin),
-        Err(error) if error.code == ErrorCode::Survival => {
-            refused(&printable(&error.message), &format!("{linger}\nor {by_admin}"))
-        }
+        Err(error) if error.code == ErrorCode::Survival => refused(
+            &printable(&error.message),
+            &format!("{linger}\nor {by_admin}"),
+        ),
         Err(error) => Err(error),
     }
 }
@@ -255,10 +257,14 @@ impl Doctor {
 
     /// Stops at the first one that the others need.
     fn examine(&mut self, context: &Context, name: &str, node: &Node) -> Option<()> {
-        let ssh = self.note("ssh", node.ssh().and_then(|ssh| {
-            let platform = deploy::detect(&ssh)?;
-            Ok((ssh, platform))
-        }), |_| format!("logs in as {} without a question", node.ssh));
+        let ssh = self.note(
+            "ssh",
+            node.ssh().and_then(|ssh| {
+                let platform = deploy::detect(&ssh)?;
+                Ok((ssh, platform))
+            }),
+            |_| format!("logs in as {} without a question", node.ssh),
+        );
         let (ssh, platform) = ssh?;
         let is_known = match platform == node.platform {
             true => Ok(platform),
@@ -309,7 +315,14 @@ impl Doctor {
 }
 
 fn doctor(context: &Context, name: &str) -> Result<Response, Error> {
-    const ALL: [&str; 6] = ["ssh", "system", "runner", "environment", "workdir", "survival"];
+    const ALL: [&str; 6] = [
+        "ssh",
+        "system",
+        "runner",
+        "environment",
+        "workdir",
+        "survival",
+    ];
 
     let node = find(name)?;
     let mut doctor = Doctor { checks: Vec::new() };
@@ -334,7 +347,14 @@ fn doctor(context: &Context, name: &str) -> Result<Response, Error> {
         let detail = check.detail.replace('\n', "\n                   ");
         format!("  {sign} {:<12} {detail}\n", check.name)
     };
-    let text = format!("[{name}] {}\n", if is_ok { "all is well" } else { "needs a repair" });
+    let text = format!(
+        "[{name}] {}\n",
+        if is_ok {
+            "all is well"
+        } else {
+            "needs a repair"
+        }
+    );
     let text = text + &checks.iter().map(line).collect::<String>();
     #[derive(Serialize)]
     struct Data {
@@ -434,7 +454,18 @@ fn ls(context: &Context) -> Result<Response, Error> {
 
 fn rm(context: &Context, args: NodeRmArgs) -> Result<Response, Error> {
     let name = &args.name;
-    find(name)?;
+    let node = find(name)?;
+    if !args.force {
+        let anyway = format!("to forget it all the same: arc node rm {name} --force");
+        let running = jobs::running(context, name, &node).map_err(|error| {
+            let message = format!("cannot tell whether jobs run on {name}: {error}\n{anyway}");
+            Error::new(error.code, message)
+        })?;
+        if !running.is_empty() {
+            let message = format!("jobs still run on {name}: {}\n{anyway}", running.join(", "));
+            return Err(Error::new(ErrorCode::Running, message));
+        }
+    }
     Nodes::update(|nodes| Ok(nodes.nodes.remove(name)))?;
     #[derive(Serialize)]
     struct Data<'a> {
@@ -443,4 +474,3 @@ fn rm(context: &Context, args: NodeRmArgs) -> Result<Response, Error> {
     let text = format!("[arc] forgot {name}; what is installed there stays\n");
     Ok(context.respond("node", Data { name }, text))
 }
-

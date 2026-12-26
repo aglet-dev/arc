@@ -247,7 +247,11 @@ impl Errand<'_> {
     }
 
     /// `None` if the connection was lost.
-    fn attend(&self, connection: &mut Connection, passed: Duration) -> Result<Option<Answer>, Error> {
+    fn attend(
+        &self,
+        connection: &mut Connection,
+        passed: Duration,
+    ) -> Result<Option<Answer>, Error> {
         if connection.to.send(&(self.request)(passed)).is_err() {
             return Ok(None);
         }

@@ -1,0 +1,183 @@
+mod common;
+
+use std::fs;
+use std::thread;
+use std::time::Duration;
+
+use common::{Bench, Output, finish};
+
+fn of_session(bench: &Bench, session: &str, args: &[&str]) -> Output {
+    let mut command = bench.command(args);
+    command.env("ARC_SESSION", session);
+    finish(command)
+}
+
+#[test]
+fn a_service_has_a_name() {
+    let bench = Bench::new();
+    let start = |rest: &[&str]| bench.arc(&[&["start", "box:srv"], rest].concat());
+    start(&["--", "sh", "-c", "echo ready; sleep 600"])
+        .ok()
+        .says("#1")
+        .says("\nready\n")
+        .says("arc stop box#1");
+    start(&["--", "sleep", "1"])
+        .failed(125)
+        .says("srv still runs on box as #1")
+        .says("arc stop box:srv");
+    bench
+        .arc(&["status", "box:srv"])
+        .ok()
+        .says("srv #1: running")
+        .says("pid ")
+        .says("sleep 600");
+    bench.arc(&["log", "box:srv"]).ok().says("ready");
+    bench
+        .arc(&["wait", "box:srv", "--timeout", "100ms"])
+        .failed(75);
+    bench.arc(&["stop", "box:srv"]).ok().says("stopped srv #1");
+    bench
+        .arc(&["stop", "box:srv"])
+        .ok()
+        .says("had already ended: stopped");
+    start(&["--", "sh", "-c", "echo no >&2; exit 4"])
+        .failed(4)
+        .says("#2")
+        .says("exit=4");
+    bench.arc(&["log", "box:srv"]).ok().says("\nno\n");
+    bench
+        .arc(&["log", "box:other"])
+        .failed(125)
+        .says("box has no job 'other'");
+    bench
+        .arc(&["log", "box#9"])
+        .failed(125)
+        .says("the latest is #2");
+    bench
+        .arc(&["start", "box:12", "--", "true"])
+        .failed(125)
+        .says("no name for a new job");
+}
+
+#[test]
+fn a_session_only_stops_its_own_jobs() {
+    let bench = Bench::new();
+    let run = [
+        "run",
+        "-n",
+        "box",
+        "--detach-after",
+        "0",
+        "--",
+        "sleep",
+        "600",
+    ];
+    of_session(&bench, "one", &run).failed(75);
+    of_session(&bench, "two", &run).failed(75);
+    let status = of_session(&bench, "one", &["status"]).ok();
+    status
+        .says("#1 running")
+        .never_says("#2")
+        .says("others: 1 running in other sessions");
+    of_session(&bench, "one", &["status", "--all-sessions"])
+        .ok()
+        .says("#2 running")
+        .says("(session two on ");
+    of_session(&bench, "one", &["stop", "box#2"])
+        .failed(125)
+        .says("#2 belongs to session two on ")
+        .says("arc stop box#2 --force");
+    of_session(&bench, "one", &["stop", "box", "--all"])
+        .ok()
+        .says("stopped #1")
+        .never_says("#2");
+    of_session(&bench, "one", &["stop", "box", "--all"])
+        .ok()
+        .says("nothing of this session runs");
+    of_session(&bench, "one", &["status", "box#2"])
+        .ok()
+        .says("#2: running");
+    of_session(&bench, "one", &["stop", "box#2", "--force"])
+        .ok()
+        .says("stopped #2");
+    of_session(&bench, "one", &["stop", "box"])
+        .failed(125)
+        .says("arc stop box --all");
+}
+
+#[test]
+fn a_node_with_jobs_is_not_forgotten_by_accident() {
+    let bench = Bench::new();
+    bench.arc(&["start", "box:srv", "--", "sleep", "600"]).ok();
+    bench
+        .arc(&["node", "rm", "box"])
+        .failed(125)
+        .says("srv #1")
+        .says("--force");
+    bench.arc(&["stop", "box:srv"]).ok();
+    bench.arc(&["node", "rm", "box"]).ok();
+
+    let bench = Bench::new();
+    bench.gate.close();
+    bench
+        .arc(&["node", "rm", "box"])
+        .failed(125)
+        .says("--force");
+    bench.arc(&["node", "rm", "box", "--force"]).ok();
+}
+
+#[test]
+fn several_jobs_are_waited_for_at_once() {
+    let bench = Bench::new();
+    for line in ["sleep 1 && echo one", "sleep 1 && false"] {
+        bench
+            .arc(&["run", "-n", "box", "--detach-after", "0", line])
+            .failed(75);
+    }
+    let output = bench.arc(&["wait", "box#1", "box#2"]).failed(1);
+    assert!(output.took < Duration::from_millis(1900), "{output:?}");
+    assert!(output.out.find("one") < output.out.find("#2"), "{output:?}");
+}
+
+/// A runner of another build has started the job, and still looks after it.
+#[test]
+fn jobs_survive_an_upgrade() {
+    let bench = Bench::new();
+    let line = "echo old; sleep 2; echo end; exit 5";
+    let mut old = bench.command(&["run", "-n", "box", "--detach-after", "0", "--shell", line]);
+    old.env("ARC_TEST_VERSION", "0.0.9");
+    finish(old).failed(75).says("installed runner");
+    assert!(bench.far.join(".local/share/arc/0.0.9/arc").exists());
+    bench.arc(&["log", "box#1"]).ok().says("\nold\n");
+    let service = ["start", "box:srv", "--", "sleep", "600"];
+    let mut old = bench.command(&service);
+    old.env("ARC_TEST_VERSION", "0.0.9");
+    finish(old).ok();
+    bench.arc(&["wait", "box#1"]).failed(5).says("\nold\nend\n");
+    bench.arc(&["stop", "box:srv"]).ok().says("stopped srv #2");
+}
+
+/// The rule of `ash` that ends sessions which nobody has used does not count.
+#[test]
+fn nobody_has_to_ask_for_a_service() {
+    let bench = Bench::new();
+    bench.arc(&["start", "box:srv", "--", "sleep", "600"]).ok();
+    // As if the last call was a year ago
+    let old = std::time::SystemTime::now() - Duration::from_secs(365 * 24 * 3600);
+    let mut folders = vec![bench.far.join(".local/state/arc")];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path.clone());
+            }
+            fs::File::open(&path).unwrap().set_modified(old).unwrap();
+        }
+    }
+    bench.arc(&["status"]).ok().says("srv #1 running");
+    // Whoever cleans up does so in a process of its own.
+    thread::sleep(Duration::from_millis(700));
+    bench.arc(&["status"]).ok().says("srv #1 running");
+    bench.arc(&["log", "box:srv"]).ok();
+    bench.arc(&["stop", "box:srv"]).ok().says("stopped srv #1");
+}

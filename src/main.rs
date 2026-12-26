@@ -24,6 +24,7 @@ fn main() -> ExitCode {
     // What follows is not for `arc`.
     let own = &args[..given.map_or(args.len(), |given| given.start)];
     let is_json = own.iter().skip(1).any(|arg| arg == "--json");
+    let rest_of_run = cli::without_nodes(&definition, &args, given);
     let has_dashes = given.is_some_and(|given| given.has_dashes);
     if let Some(given) = given.filter(|given| !given.has_dashes) {
         args.insert(given.start, "--".into());
@@ -32,7 +33,7 @@ fn main() -> ExitCode {
         .try_get_matches_from_mut(&args)
         .and_then(|matches| Cli::from_arg_matches(&matches));
     match parsed {
-        Ok(cli) => execute(cli, has_dashes),
+        Ok(cli) => execute(cli, has_dashes, rest_of_run),
         Err(error) => explain(&error, &definition, &args, is_json).print(),
     }
 }
@@ -59,12 +60,13 @@ fn hidden(args: &[OsString]) -> Option<ExitCode> {
     })
 }
 
-fn execute(cli: Cli, has_dashes: bool) -> ExitCode {
+fn execute(cli: Cli, has_dashes: bool, rest_of_run: Vec<String>) -> ExitCode {
     let context = Context {
         is_json: cli.json,
         max_chars: cli.max_chars,
         session: cli.session,
         current: std::env::current_dir().unwrap_or_default(),
+        rest_of_run,
     };
     let name = cli.command.name();
     let result = match cli.command {

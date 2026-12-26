@@ -415,7 +415,7 @@ impl Jobs {
         Ok(Answer {
             text,
             exit: exit_code(&run),
-            is_running: run.is_running(),
+            status: Some(run.status),
             ..Answer::default()
         })
     }
@@ -480,7 +480,7 @@ impl Jobs {
         };
         Ok(Answer {
             exit: exit_code(run),
-            is_running: run.is_running(),
+            status: Some(run.status),
             data,
             is_truncated: printed.truncated,
             // No word of it has a space.
@@ -787,7 +787,6 @@ fn lines(lines: Lines) -> ash::embed::Lines {
     }
 }
 
-/// Whoever has just typed the command need not read it again.
 /// That of the command, or what stands for how it is.
 fn exit_code(run: &Run) -> i32 {
     match run.exit_code {

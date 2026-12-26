@@ -4,12 +4,11 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use arc::client::{Errand, How, Outcome, Peer, connect};
-use arc::config::{Node, Nodes};
+use arc::client::{Errand, How, Peer, connect};
+use arc::config::{Choice, Node, Nodes};
 use arc::files;
 use arc::model::{Envelope, Error, ErrorCode, exit, printable};
 use arc::names::{JobName, LogName};
@@ -17,23 +16,26 @@ use arc::proto::{Frame, Lost};
 use arc::request::{self, Answer, Form, Job, Ready, Reply, Request};
 use arc::script::MAX_SIZE;
 use ash::cmdline::Script;
-use ash::process::{STOP_SIGNALS, on_first_signal, watch_signals};
 use ash::text::{Text, command_line};
 use serde_json::{Value, json};
 
 use super::node::local_home;
+use super::report::{Came, DEFAULT_MAX_CHARS, DEFAULT_MAX_TOTAL, One, Report};
+use super::several::{GLANCE, Order};
 use super::{Context, Response, at, find};
 use crate::cli::{
-    LogArgs, PlaceArgs, RunArgs, StartArgs, StatusArgs, StopArgs, WaitArgs, parse_job,
+    LogArgs, NodesArgs, PlaceArgs, RunArgs, StartArgs, StatusArgs, StopArgs, TotalArgs, WaitArgs,
+    parse_job,
 };
 
+/// As in `ash`, although each node has a processor of its own: so many logins at
+/// the same moment are no burden for a machine that they may all lead through.
+const DEFAULT_AT_ONCE: usize = 4;
 const DEFAULT_DETACH_AFTER: Duration = Duration::from_secs(15);
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Below the 120 seconds after which some hosts stop a command.
 const DEFAULT_WAIT: Duration = Duration::from_secs(110);
-/// A command that cannot work often ends at once, so it is worth to look so long.
-const GLANCE: Duration = Duration::from_millis(300);
-const DEFAULT_GRACE: Duration = Duration::from_secs(5);
+pub const DEFAULT_GRACE: Duration = Duration::from_secs(5);
 /// As for `ash start`.
 const DEFAULT_READY_WAIT: Duration = Duration::from_secs(30);
 /// For each node of `arc status`.
@@ -42,42 +44,90 @@ const PROBE: Duration = Duration::from_secs(5);
 // ----- arc run -----
 
 pub fn run(context: &Context, args: RunArgs, has_dashes: bool) -> Result<Response, Error> {
-    let Some(name) = args.node else {
-        return Err(which_node()?);
-    };
-    let timeout = args.timeout.unwrap_or(DEFAULT_TIMEOUT);
-    let wait = args.detach_after.unwrap_or(DEFAULT_DETACH_AFTER);
+    let choice = choice(&args.nodes)?;
     let job = NewJob {
-        node: name,
         name: None,
         env_files: env_files(&args.place)?,
         ready: None,
         dir: args.place.dir.clone(),
         form: form(args.command, args.place, has_dashes, "arc run -n NODE")?,
-        time_limit: Some(timeout).filter(|limit| !limit.is_zero()),
-        wait,
+        time_limit: Some(args.timeout.unwrap_or(DEFAULT_TIMEOUT)).filter(|limit| !limit.is_zero()),
     };
-    launch(context, "run", job, args.raw)
+    let on = On {
+        nodes: Nodes::load()?.choose(&choice)?,
+        at_once: args
+            .nodes
+            .at_once
+            .map_or(DEFAULT_AT_ONCE, |count| count.get()),
+        fails_fast: args.nodes.fail_fast,
+        wait: args.detach_after.unwrap_or(DEFAULT_DETACH_AFTER),
+    };
+    let max_total = max_total(&args.total);
+    let all = launch(context, on, job, Some(max_total))?;
+    let report = Report {
+        context,
+        command: "run",
+        noun: "node",
+        is_raw: args.raw,
+        max_total,
+        skips_offline: args.nodes.skip_offline,
+        shows_command: false,
+        again: &|nodes| {
+            let nodes = nodes.iter().flat_map(|node| ["-n", node]);
+            let words = ["arc", "run"].into_iter().chain(nodes).map(str::to_owned);
+            words.chain(context.rest_of_run.clone()).collect()
+        },
+    };
+    report.print(all)
+}
+
+fn choice(args: &NodesArgs) -> Result<Choice, Error> {
+    if args.all {
+        return Ok(Choice::All);
+    }
+    if !args.tag.is_empty() {
+        return Ok(Choice::Tags(args.tag.clone()));
+    }
+    match args.node.is_empty() {
+        true => Err(which_node()?),
+        false => Ok(Choice::Names(args.node.clone())),
+    }
+}
+
+fn max_total(args: &TotalArgs) -> usize {
+    args.max_total_chars
+        .map_or(DEFAULT_MAX_TOTAL, |max| max.get())
 }
 
 /// Asks to name a node, although there may be only one.
 fn which_node() -> Result<Error, Error> {
     let nodes = Nodes::load()?;
     let names: Vec<&str> = nodes.nodes.keys().map(String::as_str).collect();
+    let all = if names.len() > 1 {
+        "\nfor all of them: --all"
+    } else {
+        ""
+    };
     Ok(Error::usage(match names.is_empty() {
         true => "there are no nodes yet; to add one: arc node add NAME USER@HOST".to_owned(),
-        false => format!("name the node with -n; there is {}", names.join(", ")),
+        false => format!("name the node with -n; there is {}{all}", names.join(", ")),
     }))
 }
 
 struct NewJob {
-    node: String,
     name: Option<String>,
     dir: Option<OsString>,
     form: Form,
     env_files: Vec<String>,
     ready: Option<Ready>,
     time_limit: Option<Duration>,
+}
+
+/// Where a job is to run, and how long to look at it.
+struct On {
+    nodes: Vec<(String, Node)>,
+    at_once: usize,
+    fails_fast: bool,
     wait: Duration,
 }
 
@@ -151,56 +201,52 @@ fn read_script(path: &Path, args: Vec<Text>) -> Result<arc::script::Script, Erro
     arc::script::Script::new(name, content, args)
 }
 
-/// What a signal has to say about the job of this call.
-#[derive(Default)]
-struct Progress {
-    run: Option<u64>,
-}
-
+/// Starts a job on each of the nodes. `max_total` holds for all of them.
 fn launch(
     context: &Context,
-    command: &'static str,
+    on: On,
     job: NewJob,
-    is_raw: bool,
-) -> Result<Response, Error> {
-    let name = job.node.clone();
-    let node = find(&name)?;
+    max_total: Option<usize>,
+) -> Result<Vec<One>, Error> {
     let dir = job.dir.map(|dir| dir.into_string()).transpose();
     let dir = dir.map_err(|_| Error::usage("the directory is not valid Unicode"))?;
-    let request = request::Run {
-        context: context.request(&name, &node)?,
-        request: files::random(),
-        name: job.name,
-        dir: dir.clone(),
-        form: job.form,
-        env: node.env.clone(),
-        env_files: job.env_files,
-        ready: job.ready,
-        time_limit_ms: job.time_limit.map(|limit| limit.as_millis() as u64),
-        wait_ms: 0,
+    let request = |name: &str, node: &Node, id: String| {
+        Ok(request::Run {
+            context: limited(context.request(name, node)?, max_total),
+            request: id,
+            name: job.name.clone(),
+            dir: dir.clone(),
+            form: job.form.clone(),
+            env: node.env.clone(),
+            env_files: job.env_files.clone(),
+            ready: job.ready.clone(),
+            time_limit_ms: job.time_limit.map(|limit| limit.as_millis() as u64),
+            wait_ms: 0,
+        })
     };
-    let id = request.request.clone();
-    let attended = attend(
-        context,
-        (&name, &node),
-        Job::Request(id.clone()),
-        true,
-        &|passed| {
-            // Also if the connection took longer than all of it.
-            let wait = job.wait.saturating_sub(passed).max(GLANCE.min(job.wait));
-            Request::Run(request::Run {
-                wait_ms: wait.as_millis() as u64,
-                ..request.clone()
-            })
-        },
-    );
-    let attended = attended.map_err(|error| hint_at_home(&name, dir.as_deref(), error));
-    match attended {
-        Err(error) if error.code == ErrorCode::Unreachable && context.is_json => {
-            Ok(unreachable(command, &name, error))
+    let order = Order {
+        nodes: on.nodes,
+        at_once: on.at_once,
+        fails_fast: on.fails_fast,
+        request: &request,
+        wait: on.wait,
+    };
+    let mut all = order.carry_out(context)?;
+    for one in &mut all {
+        if let Came::Refused(error) = &mut one.came {
+            *error = hint_at_home(&one.node, dir.as_deref(), error.clone());
         }
-        Err(error) => Err(at(&name)(error)),
-        Ok(attended) => show(context, command, vec![attended], is_raw),
+    }
+    Ok(all)
+}
+
+/// No job gets more room than all of them together.
+fn limited(context: request::Context, max_total: Option<usize>) -> request::Context {
+    let max = context.max_chars.unwrap_or(DEFAULT_MAX_CHARS);
+    let max = max_total.filter(|total| *total < max);
+    request::Context {
+        max_chars: max.or(context.max_chars),
+        ..context
     }
 }
 
@@ -220,182 +266,6 @@ fn hint_at_home(name: &str, dir: Option<&str>, error: Error) -> Error {
     }
 }
 
-fn unreachable(command: &'static str, name: &str, error: Error) -> Response {
-    let result = json!({
-        "node": name,
-        "status": "unreachable",
-        "exit_code": null,
-        "notes": [error.message],
-    });
-    let data = json!({ "exit_code": exit::FAILURE, "results": [result] });
-    let mut envelope = Envelope::new(command, false, data);
-    envelope.error = Some(at(name)(error));
-    Response::json(&envelope, exit::FAILURE)
-}
-
-/// What has come of one job.
-struct Attended {
-    node: String,
-    /// The number if it is known, and otherwise the request.
-    job: Job,
-    outcome: Outcome,
-}
-
-/// Starts a job or waits for one, and goes on with it in a new connection if the
-/// first one is lost. A signal ends this process, but never the job.
-fn attend(
-    context: &Context,
-    (name, node): (&str, &Node),
-    job: Job,
-    starts_jobs: bool,
-    request: &dyn Fn(Duration) -> Request,
-) -> Result<Attended, Error> {
-    let progress = Arc::new(Mutex::new(Progress::default()));
-    let lock = |progress: &Mutex<Progress>| {
-        let progress = progress.lock().unwrap_or_else(PoisonError::into_inner);
-        progress.run
-    };
-    if starts_jobs {
-        let signals = watch_signals(&STOP_SIGNALS, true)
-            .map_err(|error| Error::io(format!("cannot watch for signals: {error}")))?;
-        let progress = Arc::clone(&progress);
-        let (node, job, words) = (name.to_owned(), job.clone(), context.words().join(" "));
-        on_first_signal(signals, move |signal| {
-            let job = lock(&progress).map_or(job, Job::Number);
-            let job = JobName { node, job };
-            let what = match &job.job {
-                Job::Request(_) => "interrupted; the command may not have started".to_owned(),
-                _ => format!("interrupted, but {} goes on", job.shown()),
-            };
-            let shown = job.shown();
-            let mut text = format!("[arc] {what}\n      Wait: `{words} wait {shown}`\n");
-            if !matches!(job.job, Job::Request(_)) {
-                text += &format!("      Stop: `{words} stop {shown}`\n");
-            }
-            let _ = io::stderr().write_all(text.as_bytes());
-            std::process::exit(exit::SIGNAL_BASE + signal);
-        });
-    }
-    let on_start = |run| {
-        progress.lock().unwrap_or_else(PoisonError::into_inner).run = Some(run);
-    };
-    let errand = Errand {
-        peer: Peer { name, node },
-        request,
-        starts_jobs,
-        on_start: &on_start,
-        on_note: &|note| context.note(note),
-    };
-    let outcome = errand.run()?;
-    Ok(Attended {
-        node: name.to_owned(),
-        job: lock(&progress).map_or(job, Job::Number),
-        outcome,
-    })
-}
-
-/// Prints what has come of jobs, in their order.
-fn show(
-    context: &Context,
-    command: &'static str,
-    attended: Vec<Attended>,
-    is_raw: bool,
-) -> Result<Response, Error> {
-    let mut text = String::new();
-    let mut results = Vec::new();
-    let mut exits = Vec::new();
-    let mut is_truncated = false;
-    let mut nexts = Vec::new();
-    let is_single = attended.len() == 1;
-    for one in attended {
-        let job = JobName {
-            node: one.node.clone(),
-            job: one.job,
-        };
-        let node = &one.node;
-        let answer = match one.outcome {
-            Outcome::Answer(answer) => answer,
-            Outcome::Lost => {
-                exits.push((exit::RUNNING, true));
-                let shown = job.shown();
-                text += &match &job.job {
-                    Job::Number(number) => {
-                        format!("[{node}] #{number} connection lost, the job goes on\n")
-                    }
-                    _ => format!(
-                        "[{node}] connection lost before the start was confirmed; the command may \
-                         not have started\n"
-                    ),
-                };
-                text += &format!(
-                    "[arc] Wait: `{}`\n",
-                    context.command(&format!("wait {shown}"))
-                );
-                let (run, request) = match &job.job {
-                    Job::Number(number) => (Some(*number), None),
-                    Job::Request(request) => (None, Some(request.clone())),
-                    Job::Name(_) => (None, None),
-                };
-                results.push(json!({
-                    "node": node,
-                    "run": run,
-                    "request": request,
-                    "status": "connection_lost",
-                    "exit_code": null,
-                }));
-                let mut next = context.words();
-                next.push("wait".to_owned());
-                next.extend(shown.split(' ').map(str::to_owned));
-                nexts.push(next);
-                continue;
-            }
-        };
-        for note in &answer.notes {
-            context.note(&printable(note));
-        }
-        exits.push((answer.exit, answer.is_running));
-        is_truncated |= answer.is_truncated;
-        nexts.extend(answer.next);
-        if is_raw && !answer.is_running {
-            if !is_single {
-                let head = answer.text.lines().next().unwrap_or_default();
-                text += &format!("{}\n", printable(head));
-                let _ = io::stdout().write_all(std::mem::take(&mut text).as_bytes());
-            }
-            raw(context, &job, None)?;
-            continue;
-        }
-        text += &printable(&answer.text);
-        if answer.exit == exit::NOT_FOUND {
-            text += &format!(
-                "[arc] If PATH on {node} has changed: `{}`\n",
-                context.command(&format!("node refresh {node}"))
-            );
-        }
-        if !is_single {
-            text.push('\n');
-        }
-        results.push(answer.data);
-    }
-    // A failure counts more than a job that still runs or that nobody can ask.
-    let not_ok = || exits.iter().filter(|(code, _)| *code != 0);
-    let failed = not_ok().find(|(_, is_open)| !is_open);
-    let exit = failed.or(not_ok().next()).map_or(0, |(code, _)| *code);
-    if context.is_json {
-        let data = json!({ "exit_code": exit, "results": results });
-        let mut envelope = Envelope::new(command, exit == 0, data);
-        envelope.truncated = is_truncated;
-        envelope.next = Some(nexts)
-            .filter(|nexts| nexts.len() == 1)
-            .map(|mut nexts| nexts.remove(0));
-        return Ok(Response::json(&envelope, exit));
-    }
-    Ok(Response {
-        exit,
-        ..Response::said(text)
-    })
-}
-
 // ----- arc start -----
 
 pub fn start(context: &Context, args: StartArgs, has_dashes: bool) -> Result<Response, Error> {
@@ -412,20 +282,36 @@ pub fn start(context: &Context, args: StartArgs, has_dashes: bool) -> Result<Res
         let message = "--wait-timeout needs --wait-port, --wait-http or --wait-pattern";
         return Err(Error::usage(message));
     }
+    let wait = match has_condition {
+        true => args.wait_timeout.unwrap_or(DEFAULT_READY_WAIT),
+        false => GLANCE,
+    };
+    let on = On {
+        nodes: Nodes::load()?.choose(&Choice::Names(vec![node]))?,
+        at_once: 1,
+        fails_fast: false,
+        wait,
+    };
     let job = NewJob {
-        node,
         name: Some(name),
         env_files: env_files(&args.place)?,
         ready,
         dir: args.place.dir.clone(),
         form: form(args.command, args.place, has_dashes, &call)?,
         time_limit: args.timeout.filter(|limit| !limit.is_zero()),
-        wait: match has_condition {
-            true => args.wait_timeout.unwrap_or(DEFAULT_READY_WAIT),
-            false => GLANCE,
-        },
     };
-    launch(context, "start", job, false)
+    let all = launch(context, on, job, None)?;
+    let report = Report {
+        context,
+        command: "start",
+        noun: "node",
+        is_raw: false,
+        max_total: usize::MAX,
+        skips_offline: false,
+        shows_command: false,
+        again: &|_| Vec::new(),
+    };
+    report.print(all)
 }
 
 // ----- arc wait -----
@@ -451,27 +337,62 @@ pub fn wait(context: &Context, args: WaitArgs) -> Result<Response, Error> {
     };
     let limit = args.timeout.unwrap_or(DEFAULT_WAIT);
     let limit = Some(limit).filter(|limit| !limit.is_zero());
+    let max_total = max_total(&args.total);
     let nodes = Nodes::load()?;
-    let ask = |job: &JobName| -> Result<Attended, Error> {
+    for job in &jobs {
+        nodes.find(&job.node)?;
+    }
+    let ask = |job: &JobName| -> Result<One, Error> {
         let node = nodes.find(&job.node)?;
-        let base = context.request(&job.node, node)?;
-        let request = |passed: Duration| {
-            Request::Wait(request::Wait {
-                context: base.clone(),
-                job: job.job.clone(),
-                limit_ms: limit.map(|limit| limit.saturating_sub(passed).as_millis() as u64),
-            })
+        let base = limited(context.request(&job.node, node)?, Some(max_total));
+        let errand = Errand {
+            peer: Peer {
+                name: &job.node,
+                node,
+            },
+            request: &|passed: Duration| {
+                Request::Wait(request::Wait {
+                    context: base.clone(),
+                    job: job.job.clone(),
+                    limit_ms: limit.map(|limit| limit.saturating_sub(passed).as_millis() as u64),
+                    shows_command: true,
+                })
+            },
+            starts_jobs: false,
+            may_start: &|| true,
+            on_start: &|_| {},
+            on_note: &|note| context.note(note),
         };
-        let attended = attend(context, (&job.node, node), job.job.clone(), false, &request);
-        attended.map_err(at(&job.node))
+        Ok(One {
+            node: job.node.clone(),
+            peer: node.clone(),
+            label: job.shown(),
+            job: Some(job.job.clone()),
+            came: Came::of(errand.run(), String::new),
+            notes: Vec::new(),
+        })
     };
-    let attended: Vec<Result<Attended, Error>> = thread::scope(|scope| {
+    let all: Vec<Result<One, Error>> = thread::scope(|scope| {
         let threads: Vec<_> = jobs.iter().map(|job| scope.spawn(|| ask(job))).collect();
         let results = threads.into_iter().map(|thread| thread.join());
         results.map(|result| result.expect("no panic")).collect()
     });
-    let attended = attended.into_iter().collect::<Result<_, _>>()?;
-    show(context, "wait", attended, args.raw)
+    let report = Report {
+        context,
+        command: "wait",
+        noun: "job",
+        is_raw: args.raw,
+        max_total,
+        skips_offline: false,
+        shows_command: true,
+        again: &|jobs| {
+            let words = context.words().into_iter().chain(["wait".to_owned()]);
+            words
+                .chain(jobs.iter().map(|job| (*job).to_owned()))
+                .collect()
+        },
+    };
+    report.print(all.into_iter().collect::<Result<_, _>>()?)
 }
 
 // ----- arc log -----
@@ -498,8 +419,9 @@ pub fn log(context: &Context, args: LogArgs) -> Result<Response, Error> {
     Ok(respond(context, "log", answer))
 }
 
-/// Prints a log as it is, while it comes.
-fn raw(context: &Context, job: &JobName, lines: Option<request::Lines>) -> Result<(), Error> {
+/// Prints a log as it is, while it comes. Returns its last byte, or a line break if
+/// it has none.
+pub fn raw(context: &Context, job: &JobName, lines: Option<request::Lines>) -> Result<u8, Error> {
     let node = find(&job.node)?;
     let at = at(&job.node);
     let mut connection = context
@@ -513,17 +435,19 @@ fn raw(context: &Context, job: &JobName, lines: Option<request::Lines>) -> Resul
     });
     connection.send(&request).map_err(&at)?;
     let mut out = io::stdout().lock();
+    let mut last = b'\n';
     loop {
         match connection.from.next(None) {
             // Whoever reads this may have seen enough.
             Ok(Frame::Data(piece)) => {
+                last = *piece.last().unwrap_or(&last);
                 if out.write_all(&piece).is_err() {
-                    return Ok(());
+                    return Ok(last);
                 }
             }
             Ok(Frame::Json(reply)) => {
                 return match serde_json::from_slice(&reply) {
-                    Ok(Reply::Answer(_)) => Ok(()),
+                    Ok(Reply::Answer(_)) => Ok(last),
                     Ok(Reply::Refused(error)) => Err(at(error)),
                     _ => Err(at(connection.why(Lost::Broken))),
                 };
@@ -601,23 +525,54 @@ pub fn stop(context: &Context, args: StopArgs) -> Result<Response, Error> {
     for (node, _) in &wanted {
         nodes.find(node)?;
     }
-    let mut text = String::new();
-    let mut stopped = Vec::new();
-    for (node, jobs) in wanted {
-        let answer = ask(context, &node, |context| {
+    let ask = |node: &str, jobs: &[Job]| {
+        ask(context, node, |context| {
             Request::Stop(request::Stop {
                 context,
-                jobs,
+                jobs: jobs.to_vec(),
                 grace_ms: grace.as_millis() as u64,
                 is_forced: args.force,
             })
-        })?;
-        text += &printable(&answer.text);
-        if let Value::Array(jobs) = answer.data {
-            stopped.extend(jobs);
+        })
+    };
+    let answers: Vec<Result<Answer, Error>> = thread::scope(|scope| {
+        let threads: Vec<_> = wanted
+            .iter()
+            .map(|(node, jobs)| scope.spawn(|| ask(node, jobs)))
+            .collect();
+        let results = threads.into_iter().map(|thread| thread.join());
+        results.map(|result| result.expect("no panic")).collect()
+    });
+    let mut text = String::new();
+    let mut stopped = Vec::new();
+    let mut errors = Vec::new();
+    let is_single = wanted.len() == 1;
+    for ((node, _), answer) in wanted.iter().zip(answers) {
+        match answer {
+            Ok(answer) => {
+                text += &printable(&answer.text);
+                if let Value::Array(jobs) = answer.data {
+                    stopped.extend(jobs);
+                }
+            }
+            Err(error) if is_single => return Err(error),
+            Err(error) => {
+                let message = printable(&error.message).replace('\n', "\n  ");
+                text += &format!("[arc] nothing was stopped on {message}\n");
+                errors.push(json!({ "node": node, "error": error }));
+            }
         }
     }
-    Ok(context.respond("stop", json!({ "jobs": stopped }), text))
+    let is_ok = errors.is_empty();
+    let mut data = json!({ "jobs": stopped });
+    if !is_ok {
+        data["errors"] = json!(errors);
+    }
+    let response = context.respond_with("stop", is_ok, data, text);
+    Ok(Response {
+        exit: if is_ok { 0 } else { exit::FAILURE },
+        ..response
+    })
 }
 
 // ----- arc status -----

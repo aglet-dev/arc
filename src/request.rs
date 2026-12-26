@@ -4,11 +4,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use ash::embed::Status as JobStatus;
 use ash::text::Text;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::Error;
+use crate::model::{Error, exit};
 use crate::script::Script;
 use crate::sync::{Source, Summary};
 use crate::tree::Entry;
@@ -143,6 +144,8 @@ pub struct Wait {
     pub job: Job,
     /// `None` for as long as it takes.
     pub limit_ms: Option<u64>,
+    /// Whether the text names the command. Whoever has just given it knows it.
+    pub shows_command: bool,
 }
 
 /// How a call names a job.
@@ -270,14 +273,21 @@ pub struct Answer {
     /// For the standard error.
     pub notes: Vec<String>,
     pub exit: i32,
-    /// Whether the job still runs. A command can end with the exit code that stands
-    /// for that.
-    pub is_running: bool,
+    /// Of the job, if this is about a single one.
+    pub status: Option<JobStatus>,
     /// `null` without `--json`.
     pub data: Value,
     pub is_truncated: bool,
     /// The command to go on with.
     pub next: Option<Vec<String>>,
+}
+
+impl Answer {
+    /// Whether the job goes on, and nobody knows its result yet. A command can also
+    /// end with the exit code that stands for this.
+    pub fn is_open(&self) -> bool {
+        self.exit == exit::RUNNING && self.status.is_some_and(JobStatus::is_open)
+    }
 }
 
 /// What has become of a process that was left behind.

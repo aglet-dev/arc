@@ -5,6 +5,8 @@ pub mod files;
 pub mod forward;
 pub mod jobs;
 pub mod node;
+pub mod report;
+pub mod several;
 
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
@@ -26,6 +28,8 @@ pub struct Context {
     pub session: Option<String>,
     /// Where `arc` was called. Empty if that directory is gone.
     pub current: PathBuf,
+    /// The words of this call of `arc run` without the nodes.
+    pub rest_of_run: Vec<String>,
 }
 
 impl Context {

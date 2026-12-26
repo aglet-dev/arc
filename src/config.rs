@@ -1,6 +1,6 @@
 //! The nodes that this machine knows, in `~/.config/arc/nodes.toml`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -140,6 +140,66 @@ impl Nodes {
         let message = format!("no node is called '{name}'{hint}");
         Err(Error::new(ErrorCode::Node, message))
     }
+
+    /// The nodes for a command, each of them once: in the order in which they are
+    /// named, and otherwise by their names. There is at least one, or an error.
+    pub fn choose(&self, choice: &Choice) -> Result<Vec<(String, Node)>, Error> {
+        let refused = |message: String| Err(Error::new(ErrorCode::Node, message));
+        let named = |(name, node): (&String, &Node)| (name.clone(), node.clone());
+        if self.nodes.is_empty() {
+            let message = "there are no nodes yet; to add one: arc node add NAME USER@HOST";
+            return refused(message.to_owned());
+        }
+        match choice {
+            Choice::Names(names) => {
+                // All that is wrong, so that nobody has to try again for each.
+                let unknown = names.iter().filter_map(|name| self.find(name).err());
+                let mut unknown: Vec<String> = unknown.map(|error| error.message).collect();
+                unknown.dedup();
+                if !unknown.is_empty() {
+                    return refused(unknown.join("\n"));
+                }
+                let mut chosen: Vec<(String, Node)> = Vec::new();
+                for name in names {
+                    if chosen.iter().all(|(other, _)| other != name) {
+                        chosen.push((name.clone(), self.find(name)?.clone()));
+                    }
+                }
+                Ok(chosen)
+            }
+            Choice::Tags(tags) => {
+                let known: BTreeSet<String> =
+                    self.nodes.values().flat_map(Node::all_tags).collect();
+                if let Some(tag) = tags.iter().find(|tag| !known.contains(*tag)) {
+                    let known: Vec<&str> = known.iter().map(String::as_str).collect();
+                    let hint = match similar::closest(tag, known.iter().copied()) {
+                        Some(close) => format!("did you mean '{close}'?"),
+                        None => format!("there is {}", known.join(", ")),
+                    };
+                    return refused(format!("no node has the tag '{tag}'; {hint}"));
+                }
+                let has_all = |(_, node): &(&String, &Node)| {
+                    let own = node.all_tags();
+                    tags.iter().all(|tag| own.contains(tag))
+                };
+                let chosen: Vec<_> = self.nodes.iter().filter(has_all).map(named).collect();
+                match chosen.is_empty() {
+                    true => refused(format!("no node has all of the tags {}", tags.join(", "))),
+                    false => Ok(chosen),
+                }
+            }
+            Choice::All => Ok(self.nodes.iter().map(named).collect()),
+        }
+    }
+}
+
+/// How a call names the nodes that it is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Choice {
+    Names(Vec<String>),
+    /// Those that have all of these.
+    Tags(Vec<String>),
+    All,
 }
 
 /// The same as for a job, so that it is never taken for a number.
@@ -184,6 +244,48 @@ mod tests {
         assert_eq!(Nodes::read(&path).unwrap(), nodes);
         fs::remove_dir_all(&folder).unwrap();
     }
+
+    #[test]
+    fn nodes_are_chosen_by_name_or_by_tag() {
+        let nodes: Nodes = toml::from_str(
+            &[("mac", "aarch64-apple-darwin", "own"), ("arm", LINUX_ARM, "gpu"), ("big", LINUX, "gpu")]
+                .map(|(name, platform, tag)| {
+                    format!("[nodes.{name}]\nssh = \"{name}\"\nplatform = \"{platform}\"\ntags = [\"{tag}\"]\n")
+                })
+                .concat(),
+        )
+        .unwrap();
+        let of = |choice| {
+            let chosen = nodes.choose(&choice)?;
+            Ok::<_, Error>(chosen.into_iter().map(|(name, _)| name).collect::<Vec<_>>())
+        };
+        let words = |words: &[&str]| {
+            words
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            of(Choice::Names(words(&["mac", "arm", "mac"]))).unwrap(),
+            ["mac", "arm"]
+        );
+        assert_eq!(of(Choice::All).unwrap(), ["arm", "big", "mac"]);
+        assert_eq!(of(Choice::Tags(words(&["linux"]))).unwrap(), ["arm", "big"]);
+        assert_eq!(
+            of(Choice::Tags(words(&["gpu", "x86_64"]))).unwrap(),
+            ["big"]
+        );
+        let error = |choice| of(choice).unwrap_err().message;
+        let names = error(Choice::Names(words(&["mac", "amr", "none"])));
+        assert_eq!(names.lines().count(), 2, "{names}");
+        assert!(error(Choice::Tags(words(&["gpus"]))).contains("did you mean 'gpu'?"));
+        let none = error(Choice::Tags(words(&["own", "linux"])));
+        assert_eq!(none, "no node has all of the tags own, linux");
+        assert!(Nodes::default().choose(&Choice::All).is_err());
+    }
+
+    const LINUX: &str = "x86_64-unknown-linux-musl";
+    const LINUX_ARM: &str = "aarch64-unknown-linux-musl";
 
     #[test]
     fn a_damaged_file_is_not_shown() {

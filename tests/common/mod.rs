@@ -23,6 +23,14 @@ pub struct Bench {
     pub far: PathBuf,
     pub gate: Gate,
     daemon: Child,
+    others: Vec<Other>,
+}
+
+/// Another machine, with a home directory, a server and a way of its own.
+pub struct Other {
+    pub far: PathBuf,
+    pub gate: Gate,
+    daemon: Child,
 }
 
 /// How the other side is set up.
@@ -99,14 +107,18 @@ fn link(from: &Path, to: &Path) {
     }
 }
 
-/// Starts an `sshd`. Until it listens, its port is free, so that another test can
-/// take it. Then it ends, and gets another one.
-fn serve(root: &Path, far: &Path, settings: &str) -> (u16, Child) {
-    let path = |name: &str| root.join(name).to_str().unwrap().to_owned();
-    let log = || fs::read_to_string(root.join("sshd.log")).unwrap();
+fn runner(far: &Path) -> PathBuf {
+    far.join(format!(".local/share/arc/{VERSION}/arc"))
+}
+
+/// Starts an `sshd` for a machine with this home directory, and a way to it.
+fn serve(root: &Path, name: &str, far: &Path, settings: &str) -> (Gate, Child) {
     // Only root needs it.
     let _ = fs::create_dir_all("/run/sshd");
-    for _ in 0..10 {
+    let file = root.join(format!("{name}_config"));
+    let log = root.join(format!("{name}.log"));
+    let start = Instant::now();
+    loop {
         let port = free_port();
         // The first value counts, so those of a test come first.
         let config = format!(
@@ -114,27 +126,31 @@ fn serve(root: &Path, far: &Path, settings: &str) -> (u16, Child) {
              PidFile none\nUsePAM no\nStrictModes no\nPasswordAuthentication no\n\
              KbdInteractiveAuthentication no\nMaxStartups 100\nMaxSessions 100\nSetEnv HOME={}\n",
             settings.replace("@FAR@", far.to_str().unwrap()),
-            path("host"),
-            path("authorized"),
+            root.join("host").display(),
+            root.join("authorized").display(),
             far.display(),
         );
-        fs::write(root.join("sshd_config"), config).unwrap();
+        fs::write(&file, config).unwrap();
         let mut daemon = Command::new("/usr/sbin/sshd")
-            .args(["-D", "-e", "-f", &path("sshd_config")])
+            .args(["-D", "-e", "-f", file.to_str().unwrap()])
             .stdin(Stdio::null())
-            .stderr(fs::File::create(root.join("sshd.log")).unwrap())
+            .stderr(fs::File::create(&log).unwrap())
             .spawn()
             .unwrap();
-        let start = Instant::now();
-        while daemon.try_wait().unwrap().is_none() {
-            if log().contains("Server listening on") {
-                return (port, daemon);
+        loop {
+            let said = fs::read_to_string(&log).unwrap();
+            if said.contains("Server listening") {
+                return (Gate::new(port), daemon);
             }
-            assert!(start.elapsed().as_secs() < 10, "{}", log());
+            assert!(start.elapsed().as_secs() < 10, "{said}");
+            if daemon.try_wait().unwrap().is_some() {
+                // Another test has been faster to take the port.
+                assert!(said.contains("in use"), "{said}");
+                break;
+            }
             thread::sleep(Duration::from_millis(5));
         }
     }
-    panic!("no sshd starts: {}", log());
 }
 
 impl Bench {
@@ -173,10 +189,7 @@ impl Bench {
             );
         }
         fs::copy(root.join("user.pub"), root.join("authorized")).unwrap();
-        // Only root needs it.
-        let _ = fs::create_dir_all("/run/sshd");
-        let (port, daemon) = serve(&root, &far, setup.daemon);
-        let gate = Gate::new(port);
+        let (gate, daemon) = serve(&root, "sshd", &far, setup.daemon);
 
         let host = fs::read_to_string(root.join("host.pub")).unwrap();
         fs::write(root.join("known"), format!("box {host}")).unwrap();
@@ -207,6 +220,7 @@ impl Bench {
             far,
             gate,
             daemon,
+            others: Vec::new(),
         };
         if !setup.is_bare {
             link(Path::new(env!("CARGO_BIN_EXE_arc")), &bench.runner());
@@ -216,7 +230,43 @@ impl Bench {
 
     /// Where the runner of this build is.
     pub fn runner(&self) -> PathBuf {
-        self.far.join(format!(".local/share/arc/{VERSION}/arc"))
+        runner(&self.far)
+    }
+
+    /// Adds another machine as a node with this name and these lines in
+    /// `nodes.toml`.
+    pub fn add(&mut self, name: &str, lines: &str) {
+        let far = self.root.join(name);
+        fs::create_dir_all(&far).unwrap();
+        let (gate, daemon) = serve(&self.root, name, &far, "");
+        link(Path::new(env!("CARGO_BIN_EXE_arc")), &runner(&far));
+        let append = |path: PathBuf, text: String| {
+            let before = fs::read_to_string(&path).unwrap();
+            fs::write(path, before + &text).unwrap();
+        };
+        let path = |name: &str| self.root.join(name).to_str().unwrap().to_owned();
+        let host = fs::read_to_string(self.root.join("host.pub")).unwrap();
+        append(self.root.join("known"), format!("{name} {host}"));
+        let host = format!(
+            "Host {name}\nHostName 127.0.0.1\nHostKeyAlias {name}\nPort {}\nIdentityFile {}\n\
+             IdentitiesOnly yes\nUserKnownHostsFile {}\nGlobalKnownHostsFile /dev/null\n",
+            gate.port,
+            path("user"),
+            path("known"),
+        );
+        append(self.root.join("ssh_config"), host);
+        let node = format!(
+            "[nodes.{name}]\nssh = \"{name}\"\nplatform = \"{}\"\n{lines}\n",
+            arc::deploy::Platform::own().unwrap().target()
+        );
+        append(self.near.join(".config/arc/nodes.toml"), node);
+        self.others.push(Other { far, gate, daemon });
+    }
+
+    /// The machine that was added with this name.
+    pub fn other(&self, name: &str) -> &Other {
+        let far = self.root.join(name);
+        self.others.iter().find(|other| other.far == far).unwrap()
     }
 
     pub fn command<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
@@ -280,6 +330,11 @@ impl Drop for Bench {
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
         self.gate.cut();
+        for other in &mut self.others {
+            let _ = other.daemon.kill();
+            let _ = other.daemon.wait();
+            other.gate.cut();
+        }
         if !thread::panicking() {
             let _ = fs::remove_dir_all(&self.root);
         }

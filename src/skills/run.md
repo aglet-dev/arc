@@ -1,6 +1,6 @@
 ---
 name: arc-run
-description: Runs a command, a command line or a local script on another machine with arc run, and prints the exit code and the part of the output that matters. Use it whenever you would write ssh HOST COMMAND, above all when the command may take long, may print a lot, or has quotes and other signs that a second shell would change.
+description: Runs a command, a command line or a local script on another machine, or on several at once, with arc run, and prints the exit code and the part of the output that matters. Use it whenever you would write ssh HOST COMMAND, above all when the command may take long, may print a lot, or has quotes and other signs that a second shell would change.
 ---
 
 # arc run
@@ -30,6 +30,41 @@ arguments.
   `.lua`. Without an extension, it is `sh`.
 - It runs in the directory of `-C`, not in one of its own. Other files that it needs have to be there.
 - It has at most 1 MB, and stays on the node for 7 days, where only its user can read it.
+
+## Several nodes
+
+```sh
+arc run -n linux -n gpu -C api -- cargo test
+arc run --tag gpu --tag lab -- uname -a                  # every node that has both tags
+arc run --all --skip-offline -- uptime                   # every node that answers
+arc run --all -j 1 --fail-fast --detach-after 10m --script ./fix.sh     # one after the other
+```
+
+```text
+[linux] #12 /home/build/api exit=0 (3.2s)
+...
+
+[gpu] unreachable: connection timed out
+
+[arc] 3 nodes: 1 ok, 1 unreachable (gpu), 1 still running (arm)
+      Wait:  `arc wait arm#7`
+      Retry: `arc run -n gpu -C api -- cargo test`
+```
+
+- Each node has a group of its own, in the order of `-n`, or else by name. **Read the last lines first:**
+  they name every node on which something is not as it should be.
+- If a name or a tag is unknown, nothing runs anywhere.
+- A node that does not answer does not stop the others. `Retry:` has the command for those on which
+  nothing was run. Do not repeat the whole call.
+- The exit code is that of the first failure in the output, or else 125 if nothing was run on some node, or
+  else 75 if a job still runs. **It is 0 only if all have succeeded.**
+- With `--skip-offline`, a node that does not answer is only listed. One that refuses the login still
+  counts.
+- A job that goes on after `--detach-after` gives its place in `-j` to the next node.
+- `--fail-fast` ends the command on the others after a failure, and starts it nowhere else. It only
+  works until `arc` returns or is interrupted, so nothing is started either after a job that
+  outlasts `--detach-after`. Give enough time.
+- `arc push` has one destination, so call it for each node.
 
 ## Where it runs, and with what
 

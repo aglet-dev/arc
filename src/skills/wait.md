@@ -17,8 +17,9 @@ arc wait linux --request 3f9c0d41...            # a job of which you never saw t
 - It can be called as often as you like, from any session, and for 7 days after the end of a job.
 - If the connection is lost, it tries for 10 seconds to get it back.
 - With `--request`, exit code 125 says that the command was never started, so it can be run again.
-- With several jobs, the exit code is that of the first failure in the order given, and 75 if none has
-  failed but one still runs.
+- Several jobs are waited for at the same time, also on several nodes. The last lines say which of them have
+  failed or still run. The exit code is that of the first failure in the order given. If none has failed, it
+  is 125 if a node does not answer, and otherwise 75 if a job still runs.
 
 ## Arguments and options
 

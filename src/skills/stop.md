@@ -8,6 +8,7 @@ description: Ends jobs on other machines, with everything that they have started
 ```sh
 arc stop linux:api-srv linux#12
 arc stop linux --all            # every job of this session there
+arc stop linux gpu --all        # on both nodes
 ```
 
 - The job is asked to end, and killed after `--grace`, 5 seconds by default. `arc stop` returns once
@@ -18,8 +19,8 @@ arc stop linux --all            # every job of this session there
 - Ctrl-C on `arc run` or `arc wait` does not stop a job. Only this does.
 - The log stays for 7 days.
 
-Exit codes: 0 if they are gone, 125 if a job is unknown or belongs to another session. Then nothing on
-that node was stopped.
+Exit codes: 0 if they are gone, 125 if a job is unknown or belongs to another session, or if a node does not
+answer. Then nothing on that node was stopped, and the message names it. Other nodes are not affected.
 
 ## Arguments and options
 

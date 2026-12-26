@@ -1,0 +1,254 @@
+//! Files and folders that belong to `arc` itself, on both sides.
+
+use std::ffi::CStr;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, SystemTime};
+use std::{env, ptr};
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::model::{Error, ErrorCode};
+
+/// Below the home directory, one for each build.
+pub const RUNNERS: &str = ".local/share/arc";
+const STATE: &str = ".local/state/arc";
+const CONFIG: &str = ".config/arc";
+
+pub fn home() -> Result<PathBuf, Error> {
+    let home = env::var_os("HOME").map(PathBuf::from);
+    let home = home.filter(|home| home.is_absolute());
+    home.ok_or_else(|| Error::io("HOME is not set, so there is no place for the files of arc"))
+}
+
+/// What `arc` keeps on this machine, as a client or as a runner.
+pub fn state() -> Result<PathBuf, Error> {
+    private_below(&home()?, STATE)
+}
+
+pub fn config() -> Result<PathBuf, Error> {
+    private_below(&home()?, CONFIG)
+}
+
+/// A folder below another one that only this user can look into. Those between
+/// them are made as any other.
+fn private_below(home: &Path, rest: &str) -> Result<PathBuf, Error> {
+    let folder = home.join(rest);
+    let made = folder.parent().map_or(Ok(()), fs::create_dir_all);
+    made.map_err(|error| cannot_use(&folder, &error))?;
+    private_folder(&folder)?;
+    Ok(folder)
+}
+
+pub fn cannot_use(path: &Path, error: &io::Error) -> Error {
+    Error::io(format!("cannot use {}: {error}", path.display()))
+}
+
+pub fn user() -> u32 {
+    // SAFETY: takes nothing and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// Creates a folder that only this user can look into, or makes it one. Somebody
+/// else may have put something in its place.
+pub fn private_folder(path: &Path) -> Result<(), Error> {
+    let create = || -> io::Result<()> {
+        match fs::DirBuilder::new().mode(0o700).create(path) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
+        }
+        let metadata = path.symlink_metadata()?;
+        if !metadata.is_dir() {
+            return Err(io::Error::other("it is not a directory"));
+        }
+        if metadata.uid() != user() {
+            return Err(io::Error::other("it belongs to another user"));
+        }
+        if metadata.mode() & 0o077 != 0 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    };
+    create().map_err(|error| cannot_use(path, &error))
+}
+
+/// A name that no other process and no other thread takes.
+pub fn unique() -> String {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{count}", random())
+}
+
+/// 128 bits, for something that must not have the name of anything else.
+pub fn random() -> String {
+    let mut bytes = [0; 16];
+    let read = File::open("/dev/urandom").and_then(|mut file| {
+        use std::io::Read;
+        file.read_exact(&mut bytes)
+    });
+    read.expect("every system that arc runs on has /dev/urandom");
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Whoever reads the file sees either the old or the new content.
+pub fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temporary = path.with_file_name(format!(".{name}.{}", unique()));
+    let write = || {
+        let mut options = OpenOptions::new();
+        let mut file = options
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        file.write_all(content)?;
+        drop(file);
+        fs::rename(&temporary, path)
+    };
+    write().inspect_err(|_| {
+        let _ = fs::remove_file(&temporary);
+    })
+}
+
+pub fn save(path: &Path, value: &impl Serialize) -> Result<(), Error> {
+    let content = serde_json::to_vec(value).map_err(io::Error::from);
+    let saved = content.and_then(|content| replace(path, &content));
+    saved.map_err(|error| cannot_use(path, &error))
+}
+
+/// `None` if there is no such file.
+pub fn load<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Error> {
+    let content = match fs::read(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(cannot_use(path, &error)),
+    };
+    let value = serde_json::from_slice(&content);
+    let value = value.map_err(|error| cannot_use(path, &io::Error::from(error)))?;
+    Ok(Some(value))
+}
+
+/// Holds a lock until it is dropped. `None` if another process has it and
+/// `waits` is false.
+pub fn lock(path: &Path, waits: bool) -> Result<Option<File>, Error> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(false).mode(0o600);
+    let file = options.open(path).map_err(|error| cannot_use(path, &error))?;
+    if waits {
+        file.lock().map_err(|error| cannot_use(path, &error))?;
+        return Ok(Some(file));
+    }
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => Err(cannot_use(path, &error)),
+    }
+}
+
+/// Time since a file or a folder was changed.
+pub fn age(path: &Path) -> Option<Duration> {
+    let modified = path.symlink_metadata().ok()?.modified().ok()?;
+    SystemTime::now().duration_since(modified).ok()
+}
+
+/// The path on the machine that this runs on, from one that starts with `~`, or
+/// that counts from `base`.
+pub fn expand(given: &Path, home: &Path, base: &Path) -> PathBuf {
+    match given.strip_prefix("~") {
+        Ok(rest) if rest.as_os_str().is_empty() => home.to_owned(),
+        Ok(rest) => home.join(rest),
+        Err(_) if given.as_os_str().is_empty() => base.to_owned(),
+        Err(_) => base.join(given),
+    }
+}
+
+/// What the system knows about the user of this process.
+pub struct Account {
+    pub name: String,
+    pub shell: PathBuf,
+}
+
+pub fn account() -> Option<Account> {
+    let mut buffer = vec![0; 16 << 10];
+    // SAFETY: a zeroed structure is valid. The call writes to it and to the
+    // buffer, whose length it knows. The texts are read while both are there.
+    unsafe {
+        let mut entry: libc::passwd = std::mem::zeroed();
+        let mut found = ptr::null_mut();
+        let size = buffer.len();
+        libc::getpwuid_r(user(), &mut entry, buffer.as_mut_ptr(), size, &mut found);
+        if found.is_null() {
+            return None;
+        }
+        let shell = CStr::from_ptr(entry.pw_shell).to_bytes();
+        Some(Account {
+            name: CStr::from_ptr(entry.pw_name).to_string_lossy().into_owned(),
+            shell: std::ffi::OsStr::from_bytes(shell).into(),
+        })
+    }
+}
+
+pub fn host_name() -> String {
+    let mut buffer = [0_u8; 256];
+    // SAFETY: the call writes at most as many bytes as it is told.
+    let result = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len() - 1) };
+    let name = CStr::from_bytes_until_nul(&buffer).unwrap_or_default();
+    match result {
+        0 => name.to_string_lossy().into_owned(),
+        _ => "unknown".to_owned(),
+    }
+}
+
+/// Not found, or something else that `error` says.
+pub fn missing_directory(path: &Path, given: &str) -> Error {
+    let problem = match path.metadata() {
+        Ok(metadata) if !metadata.is_dir() => format!("not a directory: {given}"),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            format!("cannot use the directory {given}: {error}")
+        }
+        _ => format!("no such directory: {given}"),
+    };
+    Error::new(ErrorCode::Directory, problem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_count_from_the_right_place() {
+        let expand = |given: &str| expand(given.as_ref(), "/home/a".as_ref(), "/w".as_ref());
+        for (given, expected) in [
+            ("~", "/home/a"),
+            ("~/x", "/home/a/x"),
+            ("x/y", "/w/x/y"),
+            ("", "/w"),
+            ("/x", "/x"),
+            ("~b/x", "/w/~b/x"),
+        ] {
+            assert_eq!(expand(given), Path::new(expected), "{given}");
+        }
+    }
+
+    #[test]
+    fn a_folder_of_others_is_not_private() {
+        let folder = env::temp_dir().join(format!("arc-files-{}", unique()));
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        private_folder(&folder).unwrap();
+        assert_eq!(folder.metadata().unwrap().mode() & 0o777, 0o700);
+        let file = folder.join("x");
+        replace(&file, b"1").unwrap();
+        replace(&file, b"2").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"2");
+        assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert!(private_folder(&file).is_err());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+}

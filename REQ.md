@@ -539,8 +539,8 @@ arc/
 
 ### Phase 0 — 前置验证
 
-* [ ] 完成 5.1 的改动。
-* [ ] 原型：以系统 `ssh` 启动 Runner，任务立即独立运行，强制断开后重连取得结果。在 Ubuntu、Fedora 与 macOS 上验证。
+* [x] 完成 5.1 的改动。
+* [x] 原型：以系统 `ssh` 启动 Runner，任务立即独立运行，强制断开后重连取得结果。在 Ubuntu、Fedora 与 macOS 上验证。
 
 ### Phase 1 — 单节点闭环 (v0.1.0)
 

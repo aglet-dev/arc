@@ -62,6 +62,12 @@ fn scoped(program: &std::path::Path) -> Command {
     let mut command = Command::new("systemd-run");
     command.args(["--user", "--scope", "--quiet", "--collect", "--"]);
     command.arg(program);
+    // Some systems name the folder of another user for everybody, or none.
+    let folder = PathBuf::from(format!("/run/user/{}", files::user()));
+    if folder.is_dir() {
+        command.env("XDG_RUNTIME_DIR", folder);
+        command.env_remove("DBUS_SESSION_BUS_ADDRESS");
+    }
     command
 }
 

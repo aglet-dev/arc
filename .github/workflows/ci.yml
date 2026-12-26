@@ -190,3 +190,84 @@ jobs:
             exit 1
           fi
           tools/try-machine.sh target/debug/arc "$USER@localhost"
+
+  # A Mac that works with itself and with a Linux at the same time. The Linux is a
+  # virtual machine on it, since the runners cannot reach each other.
+  several:
+    name: macos and linux at once
+    needs: test
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: package-aarch64-*
+          path: packages
+          merge-multiple: true
+      - name: Unpack
+        run: |
+          for archive in packages/*.tar.gz; do tar -xzf "$archive"; done
+          mv arc-*-aarch64-apple-darwin/arc arc-mac
+          mv arc-*-aarch64-unknown-linux-musl/arc arc-linux
+          ./arc-mac --version
+      - name: Start a Linux
+        run: |
+          brew install qemu
+          mkdir -p ~/.ssh seed
+          chmod 700 ~/.ssh
+          ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
+          echo 'instance-id: box' > seed/meta-data
+          cat > seed/user-data <<'END'
+          #cloud-config
+          users:
+            - name: box
+              shell: /bin/bash
+              ssh_authorized_keys: ["KEY"]
+          runcmd:
+            - |
+              cd /home/box
+              mkdir tools
+              printf '#!/bin/sh\necho "hello $*"\n' > tools/greet
+              chmod +x tools/greet
+              echo 'PATH=$HOME/tools:$PATH' >> .profile
+              chown -R box:box tools .profile
+              touch ready
+          END
+          sed -i '' "s|KEY|$(cat ~/.ssh/id_ed25519.pub)|" seed/user-data
+          cat seed/user-data
+          hdiutil makehybrid -quiet -iso -joliet -default-volume-name cidata -o seed.iso seed
+          curl -fsSL --retry 3 -o linux.img \
+            https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-arm64.img
+          nohup qemu-system-aarch64 -M virt -cpu max,pauth-impdef=on -accel tcg,thread=multi -smp 3 -m 2048 \
+            -bios "$(brew --prefix)/share/qemu/edk2-aarch64-code.fd" \
+            -drive file=linux.img,if=virtio -drive file=seed.iso,if=virtio,format=raw \
+            -nic user,model=virtio,hostfwd=tcp:127.0.0.1:2222-:22 \
+            -display none -serial file:console.log > qemu.log 2>&1 &
+          echo $! > qemu.pid
+      - name: Let the Mac log in to itself
+        run: |
+          sudo launchctl enable system/com.openssh.sshd
+          sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist || true
+          sudo dseditgroup -o edit -a "$USER" -t user com.apple.access_ssh || true
+          (echo; cat ~/.ssh/id_ed25519.pub) >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          ssh-keyscan localhost 127.0.0.1 > ~/.ssh/known_hosts
+      - name: Wait for the Linux
+        run: |
+          for _ in $(seq 200); do
+            ssh-keyscan -p 2222 127.0.0.1 2>/dev/null > keys || true
+            if [ -s keys ] && ssh -o UserKnownHostsFile=keys -o BatchMode=yes -p 2222 box@127.0.0.1 test -e ready; then
+              cat keys >> ~/.ssh/known_hosts
+              exit 0
+            fi
+            sleep 3
+          done
+          tail -n 60 console.log qemu.log
+          exit 1
+      - name: Use both at once
+        env:
+          TURN_OFF: kill -9 $(cat qemu.pid)
+        run: |
+          tools/try-several.sh "$PWD/arc-mac" "$USER@localhost" "$USER@127.0.0.1" \
+            ssh://box@127.0.0.1:2222 "$PWD/arc-linux"

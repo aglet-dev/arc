@@ -358,7 +358,8 @@ fn a_connection_that_breaks_leaves_no_half_files() {
         b"fn main() {}\n"
     );
     until("the folder of the push is gone", || {
-        !names(&far).iter().any(|name| name.starts_with(".arc"))
+        let mut entries = fs::read_dir(&far).unwrap().flatten();
+        !entries.any(|entry| entry.file_name().to_string_lossy().starts_with(".arc"))
     });
     push(&bench, &[]).ok().says("sent 2 files");
     assert_eq!(fs::read(far.join("big")).unwrap(), big);

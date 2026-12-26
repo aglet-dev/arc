@@ -36,7 +36,7 @@ if [ -n "${NEEDS_LINGER:-}" ]; then
 fi
 "$arc" node add box "$destination"
 "$arc" node doctor box
-"$arc" run -n box --shell 'echo "PATH is $PATH"; ls -a'
+"$arc" run -n box --shell 'echo "PATH is $PATH"'
 "$arc" run -n box -- greet "a  b" '$HOME' | tee /dev/stderr | grep -qF 'hello a  b $HOME' ||
     fail "the program of the login shell was not found, or got something else"
 

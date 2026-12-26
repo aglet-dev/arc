@@ -140,7 +140,7 @@ jobs:
           sudo install -d -o box -g box -m 700 /home/box/.ssh /home/box/tools
           sudo install -o box -g box -m 600 ~/.ssh/id_ed25519.pub /home/box/.ssh/authorized_keys
           sudo install -o box -g box greet /home/box/tools/
-          echo 'PATH=$HOME/tools:$PATH' | sudo tee -a /home/box/.profile
+          echo 'PATH=$HOME/tools:$PATH' | sudo tee -a /home/box/.profile /home/box/.bash_profile
           ssh-keyscan localhost > ~/.ssh/known_hosts
           export NEEDS_LINGER='sudo loginctl enable-linger box'
           tools/try-machine.sh target/debug/arc box@localhost
@@ -176,7 +176,8 @@ jobs:
           chmod 600 ~/.ssh/authorized_keys
           mkdir ~/tools
           cp greet ~/tools/
-          echo 'PATH=$HOME/tools:$PATH' >> ~/.zshrc
+          # The images have their own idea of the login shell.
+          echo 'PATH=$HOME/tools:$PATH' | tee -a ~/.zshrc ~/.bash_profile
           ssh-keyscan localhost > ~/.ssh/known_hosts
           if ! ssh -v -o BatchMode=yes localhost true 2> said; then
             cat said

@@ -208,6 +208,9 @@ pub struct Errand<'a> {
     pub peer: Peer<'a>,
     pub request: &'a dyn Fn(Duration) -> Request,
     pub starts_jobs: bool,
+    /// Asked right before the first request goes out, which is the last moment to
+    /// leave it at that.
+    pub may_start: &'a dyn Fn() -> bool,
     /// Told the number of the job as soon as that is known.
     pub on_start: &'a dyn Fn(u64),
     /// Told what is no part of the result.
@@ -220,6 +223,8 @@ pub enum Outcome {
     /// The connection is gone and does not come back. The job goes on, if it has
     /// started.
     Lost,
+    /// There was a connection, but nothing was to start any more.
+    NotStarted,
 }
 
 impl Errand<'_> {
@@ -233,6 +238,9 @@ impl Errand<'_> {
         let (mut connection, note) = connect(&self.peer, how)?;
         if let Some(note) = note {
             (self.on_note)(&note);
+        }
+        if !(self.may_start)() {
+            return Ok(Outcome::NotStarted);
         }
         loop {
             if let Some(answer) = self.attend(&mut connection, start.elapsed())? {

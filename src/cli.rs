@@ -1,6 +1,6 @@
 //! What `arc` takes on its command line.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::net::IpAddr;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -40,7 +40,7 @@ pub struct Cli {
 
 #[derive(clap::Subcommand)]
 pub enum Subcommand {
-    /// Run a command on a node
+    /// Run a command on a node, or on several at once
     #[command(
         override_usage = "arc run -n NODE [OPTIONS] -- PROGRAM [ARGUMENT]...\narc run -n NODE [OPTIONS] 'COMMAND LINE'\narc run -n NODE [OPTIONS] --shell 'TEXT'\narc run -n NODE [OPTIONS] --script FILE [-- ARGUMENT...]"
     )]
@@ -122,9 +122,8 @@ pub struct RunArgs {
     #[arg(value_name = "COMMAND")]
     pub command: Vec<OsString>,
 
-    /// Run on this node
-    #[arg(short = 'n', long = "node", value_name = "NODE", value_parser = parse_node)]
-    pub node: Option<String>,
+    #[command(flatten)]
+    pub nodes: NodesArgs,
 
     #[command(flatten)]
     pub place: PlaceArgs,
@@ -142,6 +141,47 @@ pub struct RunArgs {
     /// Print the whole output as it came, with colours and without a limit
     #[arg(long, conflicts_with = "json")]
     pub raw: bool,
+
+    #[command(flatten)]
+    pub total: TotalArgs,
+}
+
+/// The nodes that a command runs on, and how.
+#[derive(clap::Args)]
+pub struct NodesArgs {
+    /// Run on this node. Can be repeated, for several at once
+    #[arg(short = 'n', long = "node", value_name = "NODE", value_parser = parse_node)]
+    pub node: Vec<String>,
+
+    /// Run on every node that has this tag. Can be repeated, for those that have all
+    /// of them
+    #[arg(long, value_name = "TAG", value_parser = parse_tag, conflicts_with = "node")]
+    pub tag: Vec<String>,
+
+    /// Run on every node
+    #[arg(long, conflicts_with_all = ["node", "tag"])]
+    pub all: bool,
+
+    /// So many nodes at the same time [default: 4]
+    #[arg(short = 'j', value_name = "N", value_parser = parse_limit)]
+    pub at_once: Option<NonZeroUsize>,
+
+    /// Once the command has failed on one node, end it on the others, and do not
+    /// start it on the rest
+    #[arg(long)]
+    pub fail_fast: bool,
+
+    /// Let nodes that do not answer have no influence on the exit code, unless none
+    /// does. They are listed all the same
+    #[arg(long)]
+    pub skip_offline: bool,
+}
+
+#[derive(clap::Args)]
+pub struct TotalArgs {
+    /// Characters shown of all jobs together [default: 24000]
+    #[arg(long, value_name = "N", value_parser = parse_limit)]
+    pub max_total_chars: Option<NonZeroUsize>,
 }
 
 /// Where a command runs, and one of the ways to write it.
@@ -222,6 +262,9 @@ pub struct WaitArgs {
     /// Print the whole output as it came, with colours and without a limit
     #[arg(long, conflicts_with = "json")]
     pub raw: bool,
+
+    #[command(flatten)]
+    pub total: TotalArgs,
 }
 
 #[derive(clap::Args)]
@@ -482,22 +525,14 @@ pub fn given_command(cli: &Command, args: &[OsString]) -> Option<Given> {
     let known: Vec<&Arg> = command.get_arguments().collect();
     let mut index = verb + 1;
     while let Some(arg) = args.get(index) {
-        let text = arg.to_string_lossy();
-        if text == "--" {
+        if arg == "--" {
             return Some(Given {
                 start: index + 1,
                 has_dashes: true,
             });
         }
-        let takes_value = |arg: &Arg| arg.get_action().takes_values();
-        if let Some(long) = text.strip_prefix("--") {
-            let name = long.split('=').next();
-            let option = known.iter().find(|arg| arg.get_long() == name)?;
-            index += 1 + usize::from(takes_value(option) && !long.contains('='));
-        } else if let Some(short) = text.strip_prefix('-').and_then(|text| text.chars().next()) {
-            let option = known.iter().find(|arg| arg.get_short() == Some(short))?;
-            let has_value = text.chars().count() > 2;
-            index += 1 + usize::from(takes_value(option) && !has_value);
+        if is_option(arg) {
+            index += option(&known, arg)?.1;
         } else if names > 0 {
             names -= 1;
             index += 1;
@@ -509,6 +544,65 @@ pub fn given_command(cli: &Command, args: &[OsString]) -> Option<Given> {
         }
     }
     None
+}
+
+fn is_option(arg: &OsStr) -> bool {
+    let bytes = arg.as_encoded_bytes();
+    bytes.len() > 1 && bytes[0] == b'-'
+}
+
+/// The option that a word is, and how many words it takes with its value.
+fn option<'a>(known: &[&'a Arg], arg: &OsStr) -> Option<(&'a Arg, usize)> {
+    let text = arg.to_string_lossy();
+    let (option, has_value) = match text.strip_prefix("--") {
+        Some(long) => {
+            let name = long.split('=').next();
+            let option = known.iter().find(|arg| arg.get_long() == name)?;
+            (option, long.contains('='))
+        }
+        None => {
+            let mut signs = text.strip_prefix('-')?.chars();
+            let short = signs.next();
+            let option = known.iter().find(|arg| arg.get_short() == short)?;
+            (option, signs.next().is_some())
+        }
+    };
+    let takes_value = option.get_action().takes_values() && !has_value;
+    Some((option, 1 + usize::from(takes_value)))
+}
+
+/// What follows the nodes in a call of `arc run`, to repeat it on others: all of its
+/// words but those that say which nodes these are.
+pub fn without_nodes(cli: &Command, args: &[OsString], given: Option<Given>) -> Vec<String> {
+    const LEFT_OUT: [&str; 4] = ["node", "tag", "all", "skip-offline"];
+
+    let verb = command_index(args).unwrap_or(args.len());
+    let known = args.get(verb).and_then(|verb| cli.find_subcommand(verb));
+    let known: Vec<&Arg> = known.map_or(Vec::new(), |it| it.get_arguments().collect());
+    let end = given.map_or(args.len(), |given| {
+        given.start - usize::from(given.has_dashes)
+    });
+    let mut words: Vec<&OsString> = args[1.min(verb)..verb].iter().collect();
+    let mut index = verb + 1;
+    while index < end {
+        let (is_left_out, count) = match option(&known, &args[index]) {
+            Some((option, count)) => {
+                let name = option.get_long().unwrap_or_default();
+                (LEFT_OUT.contains(&name), count)
+            }
+            None => (false, 1),
+        };
+        let next = (index + count).min(end);
+        if !is_left_out {
+            words.extend(&args[index..next]);
+        }
+        index = next;
+    }
+    words.extend(args.get(end..).unwrap_or_default());
+    words
+        .into_iter()
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// The first argument that is no option.
@@ -523,4 +617,50 @@ pub fn command_index(args: &[OsString]) -> Option<usize> {
         index += 1 + usize::from(takes_value);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_is_repeated_on_other_nodes() {
+        let cli = Cli::definition();
+        let rest = |line: &[&str]| {
+            let args: Vec<OsString> = line.iter().map(OsString::from).collect();
+            without_nodes(&cli, &args, given_command(&cli, &args)).join(" ")
+        };
+        let one = [
+            "arc",
+            "--session",
+            "x",
+            "run",
+            "-n",
+            "a",
+            "-nb",
+            "--node=c",
+            "-j2",
+        ];
+        assert_eq!(
+            rest(&[&one[..], &["-C", "api", "--", "ls", "-n", "a", "--all"]].concat()),
+            "--session x -j2 -C api -- ls -n a --all"
+        );
+        assert_eq!(
+            rest(&[
+                "arc",
+                "run",
+                "--tag",
+                "gpu",
+                "--skip-offline",
+                "--json",
+                "a && b"
+            ]),
+            "--json a && b"
+        );
+        assert_eq!(rest(&["arc", "run", "--all", "--shell", "x"]), "--shell x");
+        assert_eq!(
+            rest(&["arc", "run", "--script", "-", "-n", "a", "--", "x"]),
+            "--script - -- x"
+        );
+    }
 }

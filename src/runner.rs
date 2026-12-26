@@ -87,7 +87,7 @@ fn answer(
             let jobs = Jobs::open(request.context)?;
             let number = jobs.number(&request.job)?;
             let limit = request.limit_ms.map(Duration::from_millis);
-            Reply::Answer(jobs.wait(number, limit, true)?)
+            Reply::Answer(jobs.wait(number, limit, request.shows_command)?)
         }
         Request::Log(request) => {
             end_with(to, from);

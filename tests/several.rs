@@ -481,6 +481,8 @@ fn a_lost_connection_is_that_of_one_node() {
             .iter()
             .all(|name| bench.root.join(name).join("ran").exists())
     });
+    // `arc` learns of it a moment later.
+    std::thread::sleep(Duration::from_millis(500));
     bench.other("arm").gate.close();
     bench.other("mac").gate.cut();
     let output = end(child).failed(75);
@@ -490,7 +492,7 @@ fn a_lost_connection_is_that_of_one_node() {
             "[arm] #1 connection lost, the job goes on",
             "[box] #1",
             "[mac] #1",
-            "2 ok, 1 still running (arm)\n      Wait:  `arc wait arm#1`",
+            "2 ok, 1 with a lost connection (arm)\n      Wait:  `arc wait arm#1`",
         ],
     );
     bench.other("arm").gate.open();

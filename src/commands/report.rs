@@ -353,19 +353,22 @@ impl Report<'_> {
     ///       Retry: `arc run -n gpu -- cargo test`
     /// ```
     fn summary(&self, all: &[One]) -> String {
-        let of = |standing| -> Vec<&str> {
-            let ones = all.iter().filter(|one| one.standing() == standing);
-            ones.map(|one| &*one.label).collect()
+        let of = |standing, is_lost| -> Vec<&str> {
+            let is_it = |one: &&One| {
+                one.standing() == standing && matches!(one.came, Came::Lost) == is_lost
+            };
+            all.iter().filter(is_it).map(|one| &*one.label).collect()
         };
-        let mut parts = vec![format!("{} ok", of(Standing::Ok).len())];
-        for (standing, what) in [
-            (Standing::Failed, "failed"),
-            (Standing::Unreachable, "unreachable"),
-            (Standing::Open, "still running"),
-            (Standing::Cancelled, "ended by --fail-fast"),
-            (Standing::NotStarted, "not started"),
+        let mut parts = vec![format!("{} ok", of(Standing::Ok, false).len())];
+        for (names, what) in [
+            (of(Standing::Failed, false), "failed"),
+            (of(Standing::Unreachable, false), "unreachable"),
+            // Nobody knows whether it runs.
+            (of(Standing::Open, true), "with a lost connection"),
+            (of(Standing::Open, false), "still running"),
+            (of(Standing::Cancelled, false), "ended by --fail-fast"),
+            (of(Standing::NotStarted, false), "not started"),
         ] {
-            let names = of(standing);
             if !names.is_empty() {
                 parts.push(format!("{} {what} ({})", names.len(), names.join(", ")));
             }

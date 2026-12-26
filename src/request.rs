@@ -270,6 +270,9 @@ pub struct Answer {
     /// For the standard error.
     pub notes: Vec<String>,
     pub exit: i32,
+    /// Whether the job still runs. A command can end with the exit code that stands
+    /// for that.
+    pub is_running: bool,
     /// `null` without `--json`.
     pub data: Value,
     pub is_truncated: bool,

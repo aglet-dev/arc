@@ -415,6 +415,7 @@ impl Jobs {
         Ok(Answer {
             text,
             exit: exit_code(&run),
+            is_running: run.is_running(),
             ..Answer::default()
         })
     }
@@ -479,6 +480,7 @@ impl Jobs {
         };
         Ok(Answer {
             exit: exit_code(run),
+            is_running: run.is_running(),
             data,
             is_truncated: printed.truncated,
             // No word of it has a space.

@@ -37,7 +37,8 @@ All of this is looked at on the node.
 - With none, `arc` only looks for a moment whether the command ends right away.
 
 Exit codes: 0 if it runs, and is ready if you have asked for that; 75 if it runs but was not ready in
-time; that of the command if it has ended, or 1 instead of 0 if it has ended before it was ready; 125
+time, or if the connection was lost, and then the `arc wait` command that is printed tells what has
+become of it; that of the command if it has ended, or 1 instead of 0 if it has ended before it was ready; 125
 if nothing was started.
 
 To open its port in a program of this machine, use `arc forward -n linux 3000`.

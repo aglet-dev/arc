@@ -202,3 +202,33 @@ fn a_killed_runner_starts_nothing_twice() {
         };
     }
 }
+
+/// Nobody knows whether it runs, so this is no success.
+#[test]
+fn a_service_whose_start_nobody_has_confirmed_is_no_success() {
+    let bench = Bench::new();
+    // The first command reads these variables before it starts.
+    let slow = "sleep 1.5\n";
+    for file in [".profile", ".zprofile"] {
+        bench.put(file, slow);
+    }
+    let start = |more: &[&str]| {
+        let mut command =
+            bench.command(&[&["start", "box:srv"], more, &["--", "sleep", "60"]].concat());
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.spawn().unwrap()
+    };
+    let children = [start(&[]), start(&["--json"])];
+    thread::sleep(Duration::from_millis(700));
+    bench.gate.close();
+    let [text, json] = children.map(end);
+    text.failed(75)
+        .says("may not have started")
+        .says("arc wait box --request ");
+    let json = json.failed(75).json();
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["data"]["exit_code"], 75);
+    assert_eq!(json["data"]["results"][0]["status"], "connection_lost");
+    bench.gate.open();
+    bench.arc(&["stop", "box", "--all"]).ok();
+}

@@ -316,7 +316,7 @@ fn show(
         let answer = match one.outcome {
             Outcome::Answer(answer) => answer,
             Outcome::Lost => {
-                exits.push(exit::RUNNING);
+                exits.push((exit::RUNNING, true));
                 let shown = job.shown();
                 text += &match &job.job {
                     Job::Number(number) => {
@@ -353,10 +353,10 @@ fn show(
         for note in &answer.notes {
             context.note(&printable(note));
         }
-        exits.push(answer.exit);
+        exits.push((answer.exit, answer.is_running));
         is_truncated |= answer.is_truncated;
         nexts.extend(answer.next);
-        if is_raw && answer.exit != exit::RUNNING {
+        if is_raw && !answer.is_running {
             if !is_single {
                 let head = answer.text.lines().next().unwrap_or_default();
                 text += &format!("{}\n", printable(head));
@@ -377,12 +377,10 @@ fn show(
         }
         results.push(answer.data);
     }
-    // A failure counts more than a job that still runs.
-    let failed = exits
-        .iter()
-        .find(|code| !matches!(**code, 0 | exit::RUNNING));
-    let running = exits.iter().find(|code| **code == exit::RUNNING);
-    let exit = failed.or(running).copied().unwrap_or(0);
+    // A failure counts more than a job that still runs or that nobody can ask.
+    let not_ok = || exits.iter().filter(|(code, _)| *code != 0);
+    let failed = not_ok().find(|(_, is_open)| !is_open);
+    let exit = failed.or(not_ok().next()).map_or(0, |(code, _)| *code);
     if context.is_json {
         let data = json!({ "exit_code": exit, "results": results });
         let mut envelope = Envelope::new(command, exit == 0, data);
@@ -427,12 +425,7 @@ pub fn start(context: &Context, args: StartArgs, has_dashes: bool) -> Result<Res
             false => GLANCE,
         },
     };
-    let mut response = launch(context, "start", job, false)?;
-    if response.exit == exit::RUNNING && !has_condition {
-        // That is what was asked for.
-        response.exit = 0;
-    }
-    Ok(response)
+    launch(context, "start", job, false)
 }
 
 // ----- arc wait -----

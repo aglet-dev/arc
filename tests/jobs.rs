@@ -292,3 +292,53 @@ fn a_newer_version_is_left_alone() {
         .ok()
         .says("hi");
 }
+
+/// 75 means that something still runs, unless a command has ended with it.
+#[test]
+fn a_service_that_has_ended_with_75_has_failed() {
+    let bench = Bench::new();
+    let fails = ["--shell", "echo out; exit 75"];
+    let start = |more: &[&str]| bench.arc(&[&["start", "box:srv"], more, &fails[..]].concat());
+    start(&[]).failed(75).says("exit=75");
+    let json = start(&["--json"]).failed(75).json();
+    assert_eq!(
+        (&json["ok"], &json["data"]["exit_code"]),
+        (&false.into(), &75.into())
+    );
+    assert_eq!(json["data"]["results"][0]["status"], "exited", "{json}");
+
+    // It counts as any other failure, and is no reason to wait.
+    bench
+        .arc(&["run", "-n", "box", "--raw", fails[0], fails[1]])
+        .failed(75)
+        .says("out");
+    let raw = bench.arc(&["run", "-n", "box", "--raw", fails[0], fails[1]]);
+    assert_eq!(raw.out, "out\n");
+    let three = bench
+        .arc(&["run", "-n", "box", "--shell", "exit 3"])
+        .failed(3);
+    let number = three.out.split(['#', ' ']).nth(2).unwrap().to_owned();
+    let three = format!("box#{number}");
+    bench.arc(&["wait", "box:srv", &three]).failed(75);
+    bench.arc(&["wait", &three, "box:srv"]).failed(3);
+}
+
+#[test]
+fn a_service_that_runs_is_a_success() {
+    let bench = Bench::new();
+    let start = ["start", "box:srv", "--json", "--", "sleep", "60"];
+    let json = bench.arc(&start).ok().json();
+    assert_eq!(
+        (&json["ok"], &json["data"]["exit_code"]),
+        (&true.into(), &0.into())
+    );
+    let result = &json["data"]["results"][0];
+    assert_eq!(
+        (&result["status"], &result["exit_code"]),
+        (&"running".into(), &().into())
+    );
+    bench
+        .arc(&["wait", "box:srv", "--timeout", "100ms"])
+        .failed(75);
+    bench.arc(&["stop", "box:srv"]).ok();
+}

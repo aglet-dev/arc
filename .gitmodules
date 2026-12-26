@@ -1,0 +1,4 @@
+[submodule "vendor/ash"]
+	path = vendor/ash
+	url = https://github.com/aglet-dev/ash
+	branch = main

@@ -116,6 +116,7 @@ the standard input.
 | :-- | :-- |
 | `-n NODE` | The machine, which always has to be named |
 | `-C DIR` | A directory there. A relative path counts from the workdir of the node |
+| `--env-file PATH` | Read variables from this file of the node. Their values are shown as `***` |
 | `--detach-after DURATION` | Time until `arc` returns, 15 seconds by default. The command goes on |
 | `--timeout DURATION` | Time until a command is ended, 30 minutes by default, `0` for none |
 | `--max-chars N` | Characters shown, 8000 by default |
@@ -135,12 +136,15 @@ the standard input.
 
 ```sh
 arc wait linux#12                                # the result, when it is there
-arc start linux:api-srv -C api -- npm run dev    # a server, without a time limit
+arc start linux:api-srv -C api --wait-port 3000 -- npm run dev    # a server
 arc log linux:api-srv --tail 30
 arc log linux#12:22-240
 arc stop linux:api-srv
 arc stop linux --all                             # every job of this session
 ```
+
+`arc start` is for what does not end by itself, so it has no time limit. It can wait until a port is open
+(`--wait-port`), an address answers (`--wait-http`) or a line of the output matches (`--wait-pattern`).
 
 **Only `arc stop`, the time limit and a restart of the machine end a job.** Ctrl-C ends `arc`,
 and prints how to go on. If the connection is lost, `arc` tries for 10 seconds to get it back, and

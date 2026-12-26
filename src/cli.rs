@@ -368,6 +368,7 @@ pub enum NodeCommand {
     /// Check everything that a job needs: the login, the runner, the variables, and
     /// whether jobs outlive the connection
     Doctor {
+        /// The node
         #[arg(value_name = "NAME", value_parser = parse_node)]
         name: String,
     },
@@ -409,6 +410,7 @@ pub struct NodeAddArgs {
 
 #[derive(clap::Args)]
 pub struct NodeRmArgs {
+    /// The node
     #[arg(value_name = "NAME", value_parser = parse_node)]
     pub name: String,
 
@@ -419,6 +421,7 @@ pub struct NodeRmArgs {
 
 #[derive(clap::Args)]
 pub struct NodeRefreshArgs {
+    /// The node
     #[arg(value_name = "NAME", value_parser = parse_node)]
     pub name: String,
 

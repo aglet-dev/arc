@@ -1,0 +1,78 @@
+---
+name: arc-run
+description: Runs a command, a command line or a local script on another machine with arc run, and prints the exit code and the part of the output that matters. Use it whenever you would write ssh HOST COMMAND, above all when the command may take long, may print a lot, or has quotes and other signs that a second shell would change.
+---
+
+# arc run
+
+```sh
+arc run -n linux -C api -- cargo test --lib                      # a program and its arguments
+arc run -n linux -C api 'cargo build && cargo test'              # a command line
+arc run -n linux --shell 'for f in *.rs; do wc -l "$f"; done'    # a text for sh there
+arc run -n linux --script ./fix.sh -- first second               # a script of this machine
+```
+
+- After `--`, everything reaches the program as it is, even `'$HOME'`, `'&&'` or a line break. Only
+  `KEY=VALUE` before the program sets a variable.
+- A single argument without `--` is a command line with `|`, `&&`, `||`, `;`, `KEY=VALUE`, quotes and
+  the usual redirections. Variables, patterns, `$(...)`, `&`, `cd` and the like are refused, and then
+  nothing runs. A pipeline fails if any part of it does.
+- `--shell` runs `sh -c` on the node, whatever the login shell is.
+
+## Scripts
+
+`--script FILE` sends a script of this machine along and runs it there, so there is no need to push it
+or to quote it. `--script -` reads it from the standard input. What stands after `--` are its
+arguments.
+
+- Its first line says what runs it, as in `#!/usr/bin/env python3`.
+- Without one, the extension does: `.sh`, `.bash`, `.zsh`, `.fish`, `.py`, `.js`, `.rb`, `.pl` and
+  `.lua`. Without an extension, it is `sh`.
+- It runs in the directory of `-C`, not in one of its own. Other files that it needs have to be there.
+- It has at most 1 MB, and stays on the node for 7 days, where only its user can read it.
+
+## Where it runs, and with what
+
+- `-C` is a directory of the node. A relative path counts from its workdir. If there is none, that
+  is it. If the directory is missing, nothing runs.
+- Variables are those of the login shell of the node, as they were when the node was added. After a
+  change there, such as a new program on `PATH`, call `arc node refresh NODE`. Variables of this machine
+  do not get there.
+- `--env-file PATH` reads more of them from a file **of the node**, at each start. If the command prints
+  one of their values, `***` stands there, except for short and common ones. The log on the node has them.
+- Of two values, that of `KEY=VALUE` before the command counts, then that of `--env-file`, then
+  `--env` of `arc node add`, and then that of the login shell.
+
+## What takes long
+
+15 seconds after the call, `arc` returns with exit code 75, and the command goes on. `arc wait
+linux#12` prints the result as `arc run` would have done. `--detach-after 60s` waits longer.
+
+- `--timeout` is the limit after which the command is ended, 30 minutes unless you change it, and
+  none with `0`. The node keeps that time, whatever becomes of the connection.
+- For something that has no end, such as a server, use `arc start`.
+
+## If the connection fails
+
+- `arc` tries for 10 seconds to get it back, and then returns with 75 and the `arc wait` command. The
+  job goes on.
+- If the connection is lost before the number of the job is known, the message says `may not have
+  started` and has an `arc wait NODE --request ID` command. That either gets the result, or says with 125
+  that the command was not started. Only then run it again.
+- However often `arc` tries again, the command runs once.
+- If the node does not answer from the start, nothing was run, and the exit code is 125.
+
+## Output
+
+- Up to 2000 characters are shown whole. Of a longer failure, you see the lines that look like errors
+  with what belongs to them, every failed test by its name, and the end. A longer success is shown up
+  to `--max-chars`, or else its last 20 lines.
+- `[arc: lines 22-240 left out]` marks what is missing. `arc log linux#12:22-240` prints it.
+- `--raw` prints everything as it came, except for values of `--env-file`.
+- `exit=N` in the first line becomes `timeout`, `signal=SIGSEGV`, `spawn-error` (not found or not
+  executable), `stopped` (by `arc stop`, or when the node was shut down), `output-limit` (more than 1 GB)
+  or `lost` (the node has crashed). With `--json`, it is `status`.
+
+## Arguments and options
+
+{{options}}

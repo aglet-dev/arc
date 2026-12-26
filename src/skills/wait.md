@@ -1,0 +1,25 @@
+---
+name: arc-wait
+description: Waits for jobs on other machines with arc wait and prints their results in the same way as arc run. Use it after arc run has returned with exit code 75, after the connection was lost, or when you come back to a job that was started earlier.
+---
+
+# arc wait
+
+```sh
+arc wait linux#12
+arc wait linux#12 gpu:train --timeout 100s
+arc wait linux --request 3f9c0d41...            # a job of which you never saw the number
+```
+
+- The output and the exit code are those that `arc run` would have had.
+- It returns after 110 seconds with exit code 75 if the job still runs, and the job goes on. Call it
+  again, or do something else meanwhile. `--timeout` sets another limit.
+- It can be called as often as you like, from any session, and for 7 days after the end of a job.
+- If the connection is lost, it tries for 10 seconds to get it back.
+- With `--request`, exit code 125 says that the command was never started, so it can be run again.
+- With several jobs, the exit code is that of the first failure in the order given, and 75 if none has
+  failed but one still runs.
+
+## Arguments and options
+
+{{options}}

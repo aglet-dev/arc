@@ -166,7 +166,7 @@ impl Bench {
         let host = fs::read_to_string(root.join("host.pub")).unwrap();
         fs::write(root.join("known"), format!("box {host}")).unwrap();
         let config = format!(
-            "{}\nHost box\nHostName 127.0.0.1\nHostKeyAlias box\nPort {}\nIdentityFile {}\n\
+            "{}\nHost box gpu-01\nHostName 127.0.0.1\nHostKeyAlias box\nPort {}\nIdentityFile {}\n\
              IdentitiesOnly yes\nUserKnownHostsFile {}\nGlobalKnownHostsFile /dev/null\n",
             setup.client,
             gate.port,

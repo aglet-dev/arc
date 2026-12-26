@@ -10,7 +10,19 @@ use serde::Serialize;
 use crate::Cli;
 
 /// The skill of the program comes first.
-const SKILLS: [(&str, &str); 1] = [("arc", include_str!("skills/arc.md"))];
+const SKILLS: [(&str, &str); 11] = [
+    ("arc", include_str!("skills/arc.md")),
+    ("run", include_str!("skills/run.md")),
+    ("start", include_str!("skills/start.md")),
+    ("wait", include_str!("skills/wait.md")),
+    ("log", include_str!("skills/log.md")),
+    ("stop", include_str!("skills/stop.md")),
+    ("status", include_str!("skills/status.md")),
+    ("push", include_str!("skills/push.md")),
+    ("pull", include_str!("skills/pull.md")),
+    ("forward", include_str!("skills/forward.md")),
+    ("node", include_str!("skills/node.md")),
+];
 
 /// Stands in each of these files where the options belong.
 const OPTIONS: &str = "{{options}}";
@@ -59,15 +71,32 @@ pub fn find(command: Option<&str>) -> Result<Skill, Error> {
 fn options(topic: &str) -> String {
     let mut cli = Cli::definition();
     let command = cli.find_subcommand_mut(topic);
+    let is_program = command.is_none();
     let mut command = command.cloned().unwrap_or(cli);
+    let is_global = |arg: &&Arg| arg.is_global_set();
+    let mut lines = vec![usage(&mut command), String::new()];
+    lines.extend(listed(&command).filter(|arg| !is_global(arg)).map(line));
+    // Those of `arc node add` and the others after it.
+    let parts = command.get_subcommands().filter(|_| !is_program);
+    for part in parts.filter(|part| part.get_name() != "help") {
+        let own: Vec<&Arg> = listed(part).filter(|arg| !is_global(arg)).collect();
+        if !own.is_empty() {
+            lines.push(format!("\nOf `arc {topic} {}`:\n", part.get_name()));
+            lines.extend(own.into_iter().map(line));
+        }
+    }
+    if !is_program && command.has_subcommands() {
+        lines.push("\nOf all:\n".to_owned());
+    }
+    lines.extend(listed(&command).filter(is_global).map(line));
+    lines.join("\n")
+}
+
+fn usage(command: &mut Command) -> String {
     let usage = command.render_usage().to_string();
     let usage = usage.trim_start_matches("Usage: ").lines().map(str::trim);
     let usage: Vec<String> = usage.map(|form| format!("`{form}`")).collect();
-    let mut lines = vec![format!("Usage: {}", usage.join(" or ")), String::new()];
-    let is_global = |arg: &&Arg| arg.is_global_set();
-    let (own, global): (Vec<&Arg>, Vec<&Arg>) = listed(&command).partition(|arg| !is_global(arg));
-    lines.extend(own.into_iter().chain(global).map(line));
-    lines.join("\n")
+    format!("Usage: {}", usage.join(" or "))
 }
 
 fn listed(command: &Command) -> impl Iterator<Item = &Arg> {

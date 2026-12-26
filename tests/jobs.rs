@@ -190,9 +190,8 @@ fn a_service_is_waited_for_until_it_is_ready() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.local_addr().unwrap().port().to_string()
     };
-    let web = format!(
-        "sleep 1; echo up; exec python3 -m http.server {port} --bind 127.0.0.1 --directory /"
-    );
+    bench.put("server.py", common::SERVER);
+    let web = format!("sleep 1; echo up; exec python3 server.py {port} 404");
     let begun = start(&["box:web", "--wait-port", &port, "--shell", &web]).ok();
     assert!(begun.took.as_millis() > 900, "{begun:?}");
     begun.says("[arc] ready after ").says("up\n");

@@ -135,10 +135,9 @@ fn project() -> Bench {
         "cargo",
         "mkdir -p target/release; echo x > target/release/app",
     );
-    program(
-        "npm",
-        "exec python3 -m http.server 3000 --bind 127.0.0.1 --directory /",
-    );
+    let server = bench.put("server.py", common::SERVER);
+    let server = format!("exec python3 {} 3000 200", server.display());
+    program("npm", &server);
     let path = format!(
         "PATH={}:$PATH\nexport PATH\n",
         bench.far.join("bin").display()

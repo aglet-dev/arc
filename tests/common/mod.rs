@@ -237,6 +237,22 @@ impl Bench {
     }
 }
 
+/// A server for `python3`, which takes the port and what it answers. That of
+/// Python itself asks for the name of the machine first, which can take longer
+/// than half a minute on a Mac.
+pub const SERVER: &str = r#"
+import socket, sys
+server = socket.create_server(("127.0.0.1", int(sys.argv[1])))
+while True:
+    client = server.accept()[0]
+    try:
+        client.recv(9999)
+        client.sendall(f"HTTP/1.0 {sys.argv[2]} X\r\n\r\n".encode())
+    except OSError:
+        pass
+    client.close()
+"#;
+
 pub fn put(folder: &Path, name: &str, text: impl AsRef<[u8]>) -> PathBuf {
     let path = folder.join(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();

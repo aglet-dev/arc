@@ -3,13 +3,14 @@
 
 use std::io;
 use std::process::ChildStdin;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::config::Node;
 use crate::deploy;
 use crate::model::{Error, ErrorCode, VERSION};
 use crate::proto::{Hello, Lost, PROTOCOL, Receiver, Sender};
-use crate::request::{Reply, Request};
+use crate::request::{Answer, Reply, Request};
 use crate::transport::{Process, Reuse, Ssh};
 
 /// For the network, the login and the start of the runner.
@@ -192,4 +193,93 @@ pub fn open_installed(ssh: &Ssh, how: How) -> Result<Connection, Error> {
             Error::new(ErrorCode::Deploy, message)
         }
     })
+}
+
+// ----- Jobs, whatever happens to the connection -----
+
+/// How long to try again after the connection was lost.
+const RECONNECT: Duration = Duration::from_secs(10);
+/// Between two tries.
+const PAUSE: Duration = Duration::from_millis(300);
+
+/// Something that can be asked again in a new connection, with the time that has
+/// passed since the first one.
+pub struct Errand<'a> {
+    pub peer: Peer<'a>,
+    pub request: &'a dyn Fn(Duration) -> Request,
+    pub starts_jobs: bool,
+    /// Told the number of the job as soon as that is known.
+    pub on_start: &'a dyn Fn(u64),
+    /// Told what is no part of the result.
+    pub on_note: &'a dyn Fn(&str),
+}
+
+/// What has come of it.
+pub enum Outcome {
+    Answer(Answer),
+    /// The connection is gone and does not come back. The job goes on, if it has
+    /// started.
+    Lost,
+}
+
+impl Errand<'_> {
+    /// An error means that nothing has started, unless it comes from the runner.
+    pub fn run(&self) -> Result<Outcome, Error> {
+        let start = Instant::now();
+        let how = How {
+            starts_jobs: self.starts_jobs,
+            ..How::default()
+        };
+        let (mut connection, note) = connect(&self.peer, how)?;
+        if let Some(note) = note {
+            (self.on_note)(&note);
+        }
+        loop {
+            if let Some(answer) = self.attend(&mut connection, start.elapsed())? {
+                return Ok(Outcome::Answer(answer));
+            }
+            connection.cut();
+            match self.connect_again()? {
+                Some(next) => connection = next,
+                None => return Ok(Outcome::Lost),
+            }
+        }
+    }
+
+    /// `None` if the connection was lost.
+    fn attend(&self, connection: &mut Connection, passed: Duration) -> Result<Option<Answer>, Error> {
+        if connection.to.send(&(self.request)(passed)).is_err() {
+            return Ok(None);
+        }
+        loop {
+            match connection.from.message(None) {
+                Ok(Reply::Started { run }) => (self.on_start)(run),
+                Ok(Reply::Answer(answer)) => return Ok(Some(answer)),
+                Ok(Reply::Refused(error)) => return Err(error),
+                Ok(_) | Err(Lost::Broken) => return Err(connection.why(Lost::Broken)),
+                Err(Lost::Gone | Lost::Late) => return Ok(None),
+            }
+        }
+    }
+
+    fn connect_again(&self) -> Result<Option<Connection>, Error> {
+        let ssh = self.peer.node.ssh()?;
+        let until = Instant::now() + RECONNECT;
+        loop {
+            let limit = until.saturating_duration_since(Instant::now());
+            if limit.is_zero() {
+                return Ok(None);
+            }
+            let how = How {
+                // What was there before may not know yet that it is dead.
+                reuse: Reuse::Fresh,
+                starts_jobs: self.starts_jobs,
+                limit,
+            };
+            if let Ok(connection) = Connection::open(&ssh, how) {
+                return Ok(Some(connection));
+            }
+            thread::sleep(PAUSE.min(until.saturating_duration_since(Instant::now())));
+        }
+    }
 }

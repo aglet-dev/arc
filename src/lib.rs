@@ -3,11 +3,14 @@
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 compile_error!("arc runs on Linux and macOS only");
 
+pub mod caller;
 pub mod client;
 pub mod config;
 pub mod deploy;
 pub mod files;
+pub mod jobs;
 pub mod model;
+pub mod names;
 pub mod proto;
 pub mod remote_env;
 pub mod request;

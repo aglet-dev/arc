@@ -1,22 +1,56 @@
 //! The commands of `arc`, one after the other: from their options to what is
 //! printed.
 
+pub mod jobs;
 pub mod node;
 
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
+use arc::caller::caller;
 use arc::client::{Connection, How, Peer, connect};
 use arc::config::{Node, Nodes};
 use arc::model::{Envelope, Error, ErrorCode, exit};
+use arc::request;
 use serde::Serialize;
 
 /// What every command needs to know about the call.
 pub struct Context {
     pub is_json: bool,
+    pub max_chars: Option<NonZeroUsize>,
+    /// What `--session` was given.
+    pub session: Option<String>,
+    /// Where `arc` was called. Empty if that directory is gone.
+    pub current: PathBuf,
 }
 
 impl Context {
+    /// The words that a command for the same session starts with.
+    pub fn words(&self) -> Vec<String> {
+        let session = self.session.iter();
+        let session = session.flat_map(|id| ["--session".to_owned(), id.clone()]);
+        std::iter::once("arc".to_owned()).chain(session).collect()
+    }
+
+    /// A command to print, such as `arc wait linux#12`.
+    pub fn command(&self, rest: &str) -> String {
+        format!("{} {rest}", self.words().join(" "))
+    }
+
+    /// What a runner needs to know about the call.
+    pub fn request(&self, name: &str, node: &Node) -> Result<request::Context, Error> {
+        Ok(request::Context {
+            node: name.to_owned(),
+            workdir: node.workdir().to_owned(),
+            caller: caller(self.session.as_deref(), &self.current)?,
+            words: self.words(),
+            is_json: self.is_json,
+            max_chars: self.max_chars.map(NonZeroUsize::get),
+        })
+    }
+
     /// The answer of a command that prints either one or the other.
     pub fn respond(&self, command: &'static str, data: impl Serialize, text: String) -> Response {
         self.respond_with(command, true, data, text)
@@ -80,8 +114,12 @@ impl Response {
         if is_json {
             return Self::json(&Envelope::failure(command, error), exit::FAILURE);
         }
+        let nothing = match command {
+            Some("run" | "start") => "nothing was run: ",
+            _ => "",
+        };
         Self {
-            error: format!("[arc] {error}\n"),
+            error: format!("[arc] {nothing}{error}\n"),
             exit: exit::FAILURE,
             ..Self::said(String::new())
         }

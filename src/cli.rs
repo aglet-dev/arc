@@ -1,10 +1,14 @@
 //! What `arc` takes on its command line.
 
+use std::ffi::OsString;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
-
-use clap::{Command, CommandFactory, Parser};
+use std::time::Duration;
 
 use arc::config::check_name;
+use arc::names::{JobName, LogName, new_job};
+use ash::config::{parse_duration, parse_limit};
+use clap::{Arg, Command, CommandFactory, Parser};
 
 /// Run commands and move files on other machines, for AI agents.
 #[derive(Parser)]
@@ -22,10 +26,41 @@ pub struct Cli {
     /// Print the result as one JSON object
     #[arg(long, global = true)]
     pub json: bool,
+
+    /// Characters shown of one job [default: 8000]
+    #[arg(long, global = true, value_name = "N", value_parser = parse_limit)]
+    pub max_chars: Option<NonZeroUsize>,
+
+    /// Jobs belong to this session [env: ARC_SESSION, ASH_SESSION] [default: that
+    /// of Claude Code or of the Git worktree]
+    #[arg(long, global = true, value_name = "ID")]
+    pub session: Option<String>,
 }
 
 #[derive(clap::Subcommand)]
 pub enum Subcommand {
+    /// Run a command on a node
+    #[command(
+        override_usage = "arc run -n NODE [OPTIONS] -- PROGRAM [ARGUMENT]...\narc run -n NODE [OPTIONS] 'COMMAND LINE'\narc run -n NODE [OPTIONS] --shell 'TEXT'"
+    )]
+    Run(RunArgs),
+    /// Start a command that goes on until it is stopped, such as a server
+    #[command(
+        override_usage = "arc start [OPTIONS] NODE:NAME -- PROGRAM [ARGUMENT]...\narc start [OPTIONS] NODE:NAME 'COMMAND LINE'\narc start [OPTIONS] NODE:NAME --shell 'TEXT'"
+    )]
+    Start(StartArgs),
+    /// Wait for the end of jobs, and print what has come of them
+    #[command(override_usage = "arc wait [OPTIONS] JOB...")]
+    Wait(WaitArgs),
+    /// Print the log of a job
+    #[command(override_usage = "arc log [OPTIONS] JOB[:START-END]")]
+    Log(LogArgs),
+    /// Stop jobs and everything that they have started
+    #[command(override_usage = "arc stop [OPTIONS] JOB...\narc stop [OPTIONS] NODE --all")]
+    Stop(StopArgs),
+    /// Show whether nodes answer, and what runs there
+    #[command(override_usage = "arc status [OPTIONS] [NODE]\narc status [OPTIONS] JOB")]
+    Status(StatusArgs),
     /// Add, remove and list the machines that arc knows
     #[command(
         subcommand,
@@ -52,11 +87,148 @@ pub enum Subcommand {
 impl Subcommand {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Run(_) => "run",
+            Self::Start(_) => "start",
+            Self::Wait(_) => "wait",
+            Self::Log(_) => "log",
+            Self::Stop(_) => "stop",
+            Self::Status(_) => "status",
             Self::Node(_) => "node",
             Self::Skills { .. } => "skills",
             Self::Runner { .. } => "runner",
         }
     }
+}
+
+#[derive(clap::Args)]
+pub struct RunArgs {
+    /// The command: a program and its arguments after `--`, or a whole command
+    /// line as one argument without `--`
+    #[arg(value_name = "COMMAND")]
+    pub command: Vec<OsString>,
+
+    /// Run on this node
+    #[arg(short = 'n', long = "node", value_name = "NODE", value_parser = parse_node)]
+    pub node: Option<String>,
+
+    #[command(flatten)]
+    pub place: PlaceArgs,
+
+    /// Return after this time even if the command still runs, which then goes on
+    /// [default: 15s]
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+    pub detach_after: Option<Duration>,
+
+    /// End the command after this time, such as 90s, 10m or 1h, and never with 0
+    /// [default: 30m]
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+    pub timeout: Option<Duration>,
+
+    /// Print the whole output as it came, with colours and without a limit
+    #[arg(long, conflicts_with = "json")]
+    pub raw: bool,
+}
+
+/// Where a command runs, and one of the ways to write it.
+#[derive(clap::Args)]
+pub struct PlaceArgs {
+    /// Run in this directory of the node. A relative path counts from its workdir.
+    /// Put one with ~ into quotes [default: the workdir]
+    #[arg(short = 'C', value_name = "DIR")]
+    pub dir: Option<OsString>,
+
+    /// Let the shell of the node, `sh -c`, run this text
+    #[arg(long, value_name = "TEXT", conflicts_with = "command")]
+    pub shell: Option<OsString>,
+}
+
+#[derive(clap::Args)]
+pub struct StartArgs {
+    /// The node, and a name that stands for the job from now on
+    #[arg(value_name = "NODE:NAME", value_parser = new_job)]
+    pub job: (String, String),
+
+    /// The command, in the same forms as for `arc run`
+    #[arg(value_name = "COMMAND")]
+    pub command: Vec<OsString>,
+
+    #[command(flatten)]
+    pub place: PlaceArgs,
+
+    /// End the command after this time [default: never]
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+    pub timeout: Option<Duration>,
+}
+
+#[derive(clap::Args)]
+pub struct WaitArgs {
+    /// As in linux#12 or linux:api-srv
+    #[arg(value_name = "JOB", required = true)]
+    pub jobs: Vec<String>,
+
+    /// The job of this request, of which arc has never learned the number
+    #[arg(long, value_name = "ID")]
+    pub request: Option<String>,
+
+    /// Return after this time even if they still run, and never with 0 [default:
+    /// 110s]
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+    pub timeout: Option<Duration>,
+
+    /// Print the whole output as it came, with colours and without a limit
+    #[arg(long, conflicts_with = "json")]
+    pub raw: bool,
+}
+
+#[derive(clap::Args)]
+pub struct LogArgs {
+    /// The job and the lines to print, as in linux#12, linux:api-srv or
+    /// linux#12:22-240
+    #[arg(value_name = "JOB", value_parser = LogName::parse)]
+    pub log: LogName,
+
+    /// Print only the last lines
+    #[arg(long, value_name = "N", value_parser = parse_limit)]
+    pub tail: Option<NonZeroUsize>,
+
+    /// Print the log as it was written, with colours and without a limit
+    #[arg(long, conflicts_with = "json")]
+    pub raw: bool,
+}
+
+#[derive(clap::Args)]
+pub struct StopArgs {
+    /// As in linux#12 or linux:api-srv, or a node with `--all`
+    #[arg(value_name = "JOB", required = true)]
+    pub jobs: Vec<String>,
+
+    /// Stop every job of this session on the node
+    #[arg(long)]
+    pub all: bool,
+
+    /// Time to clean up before it is killed [default: 5s]
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+    pub grace: Option<Duration>,
+
+    /// Also a job of another session
+    #[arg(long, conflicts_with = "all")]
+    pub force: bool,
+}
+
+#[derive(clap::Args)]
+pub struct StatusArgs {
+    /// Only this node, or only this job, as in linux#12
+    #[arg(value_name = "NODE")]
+    pub what: Option<String>,
+
+    /// Also the jobs of other sessions
+    #[arg(long)]
+    pub all_sessions: bool,
+}
+
+/// A job, for commands that take a node in the same place.
+pub fn parse_job(text: &str) -> Result<JobName, arc::model::Error> {
+    JobName::parse(text).map_err(arc::model::Error::usage)
 }
 
 #[derive(clap::Subcommand)]
@@ -158,4 +330,70 @@ impl Cli {
         command.build();
         command
     }
+}
+
+/// Where the command starts that `arc` is to run. Everything from there on is not
+/// for `arc`, not even `--help`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Given {
+    /// Index of its first word.
+    pub start: usize,
+    pub has_dashes: bool,
+}
+
+/// Finds it with the options that `clap` knows. `None` if this is another command,
+/// or if an option is unknown, which `clap` then reports.
+pub fn given_command(cli: &Command, args: &[OsString]) -> Option<Given> {
+    let verb = command_index(args)?;
+    // The first word after `start` is the name of the job.
+    let mut names = match args[verb].to_str()? {
+        "run" => 0,
+        "start" => 1,
+        _ => return None,
+    };
+    let command = cli.find_subcommand(&args[verb])?;
+    let known: Vec<&Arg> = command.get_arguments().collect();
+    let mut index = verb + 1;
+    while let Some(arg) = args.get(index) {
+        let text = arg.to_string_lossy();
+        if text == "--" {
+            return Some(Given {
+                start: index + 1,
+                has_dashes: true,
+            });
+        }
+        let takes_value = |arg: &Arg| arg.get_action().takes_values();
+        if let Some(long) = text.strip_prefix("--") {
+            let name = long.split('=').next();
+            let option = known.iter().find(|arg| arg.get_long() == name)?;
+            index += 1 + usize::from(takes_value(option) && !long.contains('='));
+        } else if let Some(short) = text.strip_prefix('-').and_then(|text| text.chars().next()) {
+            let option = known.iter().find(|arg| arg.get_short() == Some(short))?;
+            let has_value = text.chars().count() > 2;
+            index += 1 + usize::from(takes_value(option) && !has_value);
+        } else if names > 0 {
+            names -= 1;
+            index += 1;
+        } else {
+            return Some(Given {
+                start: index,
+                has_dashes: false,
+            });
+        }
+    }
+    None
+}
+
+/// The first argument that is no option.
+pub fn command_index(args: &[OsString]) -> Option<usize> {
+    let mut index = 1;
+    while let Some(arg) = args.get(index) {
+        let text = arg.to_string_lossy();
+        if !text.starts_with('-') {
+            return Some(index);
+        }
+        let takes_value = matches!(&*text, "--max-chars" | "--session");
+        index += 1 + usize::from(takes_value);
+    }
+    None
 }

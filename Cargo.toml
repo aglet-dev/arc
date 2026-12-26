@@ -14,7 +14,8 @@ exclude = ["vendor"]
 [dependencies]
 # Only what needs no grammar and no PDF, as in ash.
 ard = { path = "vendor/ash/vendor/ard", default-features = false }
-ash = { path = "vendor/ash" }
+# Without its scripts, and with them the engine for JavaScript.
+ash = { path = "vendor/ash", default-features = false }
 # Tells whether a file has changed.
 blake3 = "1"
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }

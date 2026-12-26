@@ -13,17 +13,26 @@ use cli::{Cli, Subcommand};
 use commands::{Context, Response};
 
 fn main() -> ExitCode {
-    let args: Vec<OsString> = std::env::args_os().collect();
+    // This may be the process that looks after a job.
+    ash::embed::init();
+    let mut args: Vec<OsString> = std::env::args_os().collect();
     if let Some(code) = hidden(&args) {
         return code;
     }
     let mut definition = Cli::definition();
-    let is_json = args.iter().skip(1).any(|arg| arg == "--json");
+    let given = cli::given_command(&definition, &args);
+    // What follows is not for `arc`.
+    let own = &args[..given.map_or(args.len(), |given| given.start)];
+    let is_json = own.iter().skip(1).any(|arg| arg == "--json");
+    let has_dashes = given.is_some_and(|given| given.has_dashes);
+    if let Some(given) = given.filter(|given| !given.has_dashes) {
+        args.insert(given.start, "--".into());
+    }
     let parsed = definition
         .try_get_matches_from_mut(&args)
         .and_then(|matches| Cli::from_arg_matches(&matches));
     match parsed {
-        Ok(cli) => execute(cli),
+        Ok(cli) => execute(cli, has_dashes),
         Err(error) => explain(&error, &definition, &args, is_json).print(),
     }
 }
@@ -32,8 +41,6 @@ fn main() -> ExitCode {
 fn hidden(args: &[OsString]) -> Option<ExitCode> {
     let argument = |index: usize| args.get(index).cloned();
     let result = match args.get(1)?.to_str()? {
-        ash::supervisor::COMMAND => ash::supervisor::main().map_err(|error| error.to_string()),
-        ash::cleanup::COMMAND => ash::cleanup::main().map_err(|error| error.to_string()),
         remote_env::COMMAND => remote_env::main(argument(2)).map_err(|error| error.to_string()),
         survival::COMMAND => survival::main(argument(2)).map_err(|error| error.to_string()),
         deploy::INSTALL => {
@@ -51,10 +58,21 @@ fn hidden(args: &[OsString]) -> Option<ExitCode> {
     })
 }
 
-fn execute(cli: Cli) -> ExitCode {
-    let context = Context { is_json: cli.json };
+fn execute(cli: Cli, has_dashes: bool) -> ExitCode {
+    let context = Context {
+        is_json: cli.json,
+        max_chars: cli.max_chars,
+        session: cli.session,
+        current: std::env::current_dir().unwrap_or_default(),
+    };
     let name = cli.command.name();
     let result = match cli.command {
+        Subcommand::Run(args) => commands::jobs::run(&context, args, has_dashes),
+        Subcommand::Start(args) => commands::jobs::start(&context, args, has_dashes),
+        Subcommand::Wait(args) => commands::jobs::wait(&context, args),
+        Subcommand::Log(args) => commands::jobs::log(&context, args),
+        Subcommand::Stop(args) => commands::jobs::stop(&context, args),
+        Subcommand::Status(args) => commands::jobs::status(&context, args),
         Subcommand::Node(command) => commands::node::node(&context, command),
         Subcommand::Skills { command } => skill(command.as_deref(), cli.json),
         Subcommand::Runner { jobs, .. } => return runner::main(jobs),
@@ -70,8 +88,7 @@ fn explain(
     args: &[OsString],
     is_json: bool,
 ) -> Response {
-    let mut words = args.iter().skip(1).map(|arg| arg.to_string_lossy());
-    let command = words.find(|word| !word.starts_with('-'));
+    let command = cli::command_index(args).map(|index| args[index].to_string_lossy());
     match error.kind() {
         ErrorKind::DisplayHelp => Response::said(skills::of(command.as_deref()).text),
         ErrorKind::DisplayVersion => Response::said(error.to_string()),

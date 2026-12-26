@@ -230,3 +230,37 @@ fn a_script_of_this_machine_runs_there() {
     });
     bench.arc(&["stop", "box:srv"]).ok();
 }
+
+#[test]
+fn values_from_a_file_are_not_shown() {
+    let bench = Bench::new();
+    bench.put("work/.env", "TOKEN='geheim-4711-abc'\nWHO=file\n");
+    let nodes = bench.near.join(".config/arc/nodes.toml");
+    let text = std::fs::read_to_string(&nodes).unwrap();
+    std::fs::write(
+        &nodes,
+        text + "workdir = \"~/work\"\nenv = { WHO = \"node\", MORE = \"m\" }\n",
+    )
+    .unwrap();
+    let show = "echo \"$WHO $MORE $TOKEN\"; test -n \"$ARC_REQUEST\" && echo tagged; exit 0";
+    run(&bench, &["--shell", show])
+        .ok()
+        .says("node m ")
+        .never_says("tagged");
+    let with = ["--env-file", ".env"];
+    let done = run(&bench, &[&with[..], &["--shell", show]].concat()).ok();
+    done.says("file m ***").never_says("geheim");
+    for args in [
+        &["box#2:1-9"][..],
+        &["box#2", "--raw"],
+        &["box#2", "--json"],
+    ] {
+        let log = bench.arc(&[&["log"], args].concat()).ok();
+        log.says("file m ***").never_says("geheim");
+    }
+    run(&bench, &["--env-file", "none", "--", "true"])
+        .failed(125)
+        .says("nothing was run")
+        .says("work/none");
+    bench.arc(&["status", "box#1"]).ok();
+}

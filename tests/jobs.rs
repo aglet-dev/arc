@@ -181,3 +181,54 @@ fn nobody_has_to_ask_for_a_service() {
     bench.arc(&["log", "box:srv"]).ok();
     bench.arc(&["stop", "box:srv"]).ok().says("stopped srv #1");
 }
+
+#[test]
+fn a_service_is_waited_for_until_it_is_ready() {
+    let bench = Bench::new();
+    let start = |args: &[&str]| bench.arc(&[&["start"], args].concat());
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port().to_string()
+    };
+    let web = format!(
+        "sleep 1; echo up; exec python3 -m http.server {port} --bind 127.0.0.1 --directory /"
+    );
+    let begun = start(&["box:web", "--wait-port", &port, "--shell", &web]).ok();
+    assert!(begun.took.as_millis() > 900, "{begun:?}");
+    begun.says("[arc] ready after ").says("up\n");
+    // Now something else has the port.
+    start(&["box:other", "--wait-port", &port, "--", "sleep", "9"])
+        .failed(125)
+        .says(&port);
+    let url = format!("http://127.0.0.1:{port}/none");
+    bench.arc(&["stop", "box:web"]).ok();
+    let args = [
+        "box:web",
+        "--wait-http",
+        &url,
+        "--wait-timeout",
+        "2s",
+        "--json",
+    ];
+    let late = start(&[&args[..], &["--shell", &web]].concat())
+        .failed(75)
+        .json();
+    let result = &late["data"]["results"][0];
+    assert_eq!(result["ready"], false, "{late}");
+    assert!(
+        result["last_answer"].as_str().unwrap().contains("404"),
+        "{late}"
+    );
+    bench.arc(&["stop", "box:web"]).ok();
+
+    let line = ["--wait-pattern", "^listening", "--shell"];
+    start(&[&["box:a"], &line[..], &["echo listening; exec sleep 60"]].concat())
+        .ok()
+        .says("ready after");
+    start(&[&["box:b"], &line[..], &["echo oh"]].concat())
+        .failed(1)
+        .says("ended before it was ready");
+    start(&["box:c", "--wait-timeout", "2s", "--", "true"]).failed(125);
+    start(&["box:c", "--wait-pattern", "(", "--", "true"]).failed(125);
+    bench.arc(&["stop", "box", "--all"]).ok();
+}

@@ -14,7 +14,7 @@ use arc::files;
 use arc::model::{Envelope, Error, ErrorCode, exit, printable};
 use arc::names::{JobName, LogName};
 use arc::proto::{Frame, Lost};
-use arc::request::{self, Answer, Form, Job, Reply, Request};
+use arc::request::{self, Answer, Form, Job, Ready, Reply, Request};
 use arc::script::MAX_SIZE;
 use ash::cmdline::Script;
 use ash::process::{STOP_SIGNALS, on_first_signal, watch_signals};
@@ -34,6 +34,8 @@ const DEFAULT_WAIT: Duration = Duration::from_secs(110);
 /// A command that cannot work often ends at once, so it is worth to look so long.
 const GLANCE: Duration = Duration::from_millis(300);
 const DEFAULT_GRACE: Duration = Duration::from_secs(5);
+/// As for `ash start`.
+const DEFAULT_READY_WAIT: Duration = Duration::from_secs(30);
 /// For each node of `arc status`.
 const PROBE: Duration = Duration::from_secs(5);
 
@@ -48,6 +50,8 @@ pub fn run(context: &Context, args: RunArgs, has_dashes: bool) -> Result<Respons
     let job = NewJob {
         node: name,
         name: None,
+        env_files: env_files(&args.place)?,
+        ready: None,
         dir: args.place.dir.clone(),
         form: form(args.command, args.place, has_dashes, "arc run -n NODE")?,
         time_limit: Some(timeout).filter(|limit| !limit.is_zero()),
@@ -71,8 +75,17 @@ struct NewJob {
     name: Option<String>,
     dir: Option<OsString>,
     form: Form,
+    env_files: Vec<String>,
+    ready: Option<Ready>,
     time_limit: Option<Duration>,
     wait: Duration,
+}
+
+fn env_files(place: &PlaceArgs) -> Result<Vec<String>, Error> {
+    let text = |path: &OsString| path.to_str().map(str::to_owned);
+    let paths = place.env_files.iter().map(text);
+    let paths: Option<Vec<String>> = paths.collect();
+    paths.ok_or_else(|| Error::usage("a path of --env-file is not valid Unicode"))
 }
 
 /// Finds out in which way the command was written, and whether `ash` takes it.
@@ -161,6 +174,8 @@ fn launch(
         dir: dir.clone(),
         form: job.form,
         env: node.env.clone(),
+        env_files: job.env_files,
+        ready: job.ready,
         time_limit_ms: job.time_limit.map(|limit| limit.as_millis() as u64),
         wait_ms: 0,
     };
@@ -388,16 +403,32 @@ fn show(
 pub fn start(context: &Context, args: StartArgs, has_dashes: bool) -> Result<Response, Error> {
     let (node, name) = args.job;
     let call = format!("arc start {node}:{name}");
+    let ready = Ready {
+        port: args.wait_port,
+        http: args.wait_http,
+        pattern: args.wait_pattern,
+    };
+    let ready = Some(ready).filter(|ready| *ready != Ready::default());
+    let has_condition = ready.is_some();
+    if args.wait_timeout.is_some() && !has_condition {
+        let message = "--wait-timeout needs --wait-port, --wait-http or --wait-pattern";
+        return Err(Error::usage(message));
+    }
     let job = NewJob {
         node,
         name: Some(name),
+        env_files: env_files(&args.place)?,
+        ready,
         dir: args.place.dir.clone(),
         form: form(args.command, args.place, has_dashes, &call)?,
         time_limit: args.timeout.filter(|limit| !limit.is_zero()),
-        wait: GLANCE,
+        wait: match has_condition {
+            true => args.wait_timeout.unwrap_or(DEFAULT_READY_WAIT),
+            false => GLANCE,
+        },
     };
     let mut response = launch(context, "start", job, false)?;
-    if response.exit == exit::RUNNING {
+    if response.exit == exit::RUNNING && !has_condition {
         // That is what was asked for.
         response.exit = 0;
     }

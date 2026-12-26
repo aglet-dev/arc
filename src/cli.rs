@@ -161,6 +161,11 @@ pub struct PlaceArgs {
     /// arguments for it stand after `--`
     #[arg(long, value_name = "FILE", conflicts_with = "shell")]
     pub script: Option<PathBuf>,
+
+    /// Read variables for the command from this file of the node, can be repeated.
+    /// Their values are not shown. A relative path counts from the workdir
+    #[arg(long = "env-file", value_name = "PATH")]
+    pub env_files: Vec<OsString>,
 }
 
 #[derive(clap::Args)]
@@ -175,6 +180,24 @@ pub struct StartArgs {
 
     #[command(flatten)]
     pub place: PlaceArgs,
+
+    /// Wait until something accepts connections on this port of the node
+    #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u16).range(1..))]
+    pub wait_port: Option<u16>,
+
+    /// Wait until this address on the node answers with 2xx or 3xx, such as
+    /// http://127.0.0.1:3000/health
+    #[arg(long, value_name = "URL")]
+    pub wait_http: Option<String>,
+
+    /// Wait for a line of the output that matches this regular expression
+    #[arg(long, value_name = "REGEX")]
+    pub wait_pattern: Option<String>,
+
+    /// Return after this time even if it is not ready, which then goes on
+    /// [default: 30s]
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+    pub wait_timeout: Option<Duration>,
 
     /// End the command after this time [default: never]
     #[arg(long, value_name = "DURATION", value_parser = parse_duration)]

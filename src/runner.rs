@@ -151,6 +151,11 @@ fn run(request: Run, to: &Sender, from: impl Read + Send + 'static) -> Result<An
     let environment = remote_env::known()?;
     // SAFETY: nothing has started a thread in this process yet.
     unsafe { environment.apply() };
+    // These come after those of the login shell, and before those of a file.
+    for (name, value) in request.env.iter().filter(|(name, _)| *name != "HOME") {
+        // SAFETY: as before.
+        unsafe { std::env::set_var(name, value) };
+    }
     let jobs = Jobs::open(request.context.clone())?;
     // Once it has begun, it goes on to the end, whatever becomes of the client.
     let number = jobs.start(&request)?;
@@ -159,7 +164,10 @@ fn run(request: Run, to: &Sender, from: impl Read + Send + 'static) -> Result<An
     crate::jobs::checkpoint("told");
     end_with(to, from);
     let wait = Duration::from_millis(request.wait_ms);
-    let mut answer = jobs.wait(number, Some(wait), false)?;
+    let mut answer = match request.ready {
+        Some(_) => jobs.wait_until_ready(number, wait)?,
+        None => jobs.wait(number, Some(wait), false)?,
+    };
     answer.notes.extend(environment.problem);
     Ok(answer)
 }

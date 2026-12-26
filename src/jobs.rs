@@ -8,9 +8,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use ash::embed::{Command, Host, Run};
-use ash::output::{self, Target};
-use ash::record::Record;
+use ash::embed::{Command, Host, ReadyState, Run};
+use ash::output;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -27,8 +26,6 @@ const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 /// What the supervisor of a job may take to write its record, if the runner that
 /// has started it was killed at the same moment.
 const PATIENCE: Duration = Duration::from_secs(5);
-/// The variable of a job that has the request in it.
-const TAG: &str = "ARC_REQUEST";
 /// Runs that `arc status` lists.
 const LISTED: usize = 5;
 
@@ -122,22 +119,11 @@ impl Jobs {
         Ok(files::load(&self.state.join("names.json"))?.unwrap_or_default())
     }
 
-    fn record(&self, number: u64) -> Option<Record> {
-        let runs = self.state.join("jobs/main/runs");
-        Record::load(&runs.join(format!("{number}.json")))
-    }
-
-    /// The request that a run belongs to. The supervisor writes it down before the
-    /// command starts, so this holds whatever happens to the runner.
-    fn request_of(&self, number: u64) -> Option<String> {
-        let record = self.record(number)?;
-        let tag = record.job.place.own_env.vars.get(TAG)?;
-        Some(tag.shown().into_owned())
-    }
-
+    /// `ash` writes the request down before the command starts, so this holds
+    /// whatever happens to the runner.
     fn known(&self, run: Run) -> Known {
-        let request = self.request_of(run.number);
-        let entry = request.and_then(|request| self.entry(&request).ok().flatten());
+        let request = run.tag.as_ref();
+        let entry = request.and_then(|request| self.entry(request).ok().flatten());
         Known { run, entry }
     }
 
@@ -150,9 +136,9 @@ impl Jobs {
     /// The run that a request has started, looking for it if nobody has written
     /// its number down.
     fn run_of(&self, entry: &Entry) -> Option<u64> {
-        let is_it = |number: &u64| self.request_of(*number).as_ref() == Some(&entry.request);
-        let runs = || self.host.runs().into_iter().map(|run| run.number);
-        entry.run.or_else(|| runs().find(is_it))
+        let is_it = |run: &Run| run.tag.as_ref() == Some(&entry.request);
+        let find = || self.host.runs().into_iter().find(is_it);
+        entry.run.or_else(|| find().map(|run| run.number))
     }
 
     fn find(&self, job: &Job) -> Result<Known, Error> {
@@ -228,13 +214,20 @@ impl Jobs {
         };
         command.label = Some(self.context.node.clone());
         command.time_limit = wanted.time_limit_ms.map(Duration::from_millis);
-        let env = wanted.env.iter();
-        command.env = env
-            .map(|(name, value)| (name.clone(), value.into()))
+        // The runner has the others itself, so that files win over them. But this one
+        // would lead it to other files of its own.
+        let home = wanted.env.get("HOME");
+        command.env = home
+            .map(|home| ("HOME".to_owned(), home.into()))
+            .into_iter()
             .collect();
-        command
-            .env
-            .push((TAG.to_owned(), wanted.request.clone().into()));
+        command.tag = Some(wanted.request.clone());
+        command.env_files = self.env_files(&wanted.env_files)?;
+        command.ready = wanted.ready.clone().map(|ready| ash::embed::Ready {
+            port: ready.port,
+            http: ready.http,
+            pattern: ready.pattern,
+        });
 
         checkpoint("before");
         // First of all, so that whoever comes later knows that it has begun.
@@ -264,6 +257,13 @@ impl Jobs {
         }
         checkpoint("noted");
         Ok(run.number)
+    }
+
+    fn env_files(&self, given: &[String]) -> Result<Vec<PathBuf>, Error> {
+        let home = files::home()?;
+        let workdir = files::expand(self.context.workdir.as_ref(), &home, &home);
+        let whole = |given: &String| files::expand(given.as_ref(), &home, &workdir);
+        Ok(given.iter().map(whole).collect())
     }
 
     fn started_before(&self, entry: &Entry) -> Result<u64, Error> {
@@ -340,6 +340,41 @@ impl Jobs {
         self.show(run, None, has_command)
     }
 
+    /// Waits until a service is ready, as its start has said.
+    pub fn wait_until_ready(&self, number: u64, limit: Duration) -> Result<Answer, Error> {
+        let found = self.host.wait_until_ready(number, Some(limit))?;
+        let (run, state) = (found.run, found.state);
+        let waited = output::duration(found.waited_ms);
+        let pid = run.pid.map_or(String::new(), |pid| format!(" (pid {pid})"));
+        let mut answer = self.show(run, None, false)?;
+        let (note, exit) = match state {
+            ReadyState::Ready => (format!("ready after {waited}{pid}"), 0),
+            ReadyState::NotReady => (format!("not ready after {waited}{pid}"), exit::RUNNING),
+            // Even a good end is none for a service.
+            ReadyState::Ended => (
+                "ended before it was ready".to_owned(),
+                match answer.exit {
+                    0 => 1,
+                    exit => exit,
+                },
+            ),
+        };
+        answer.exit = exit;
+        let mut notes = vec![note];
+        let last = found.last_answer.filter(|_| state != ReadyState::Ready);
+        notes.extend(last.map(|last| format!("the last answer: {last}")));
+        if self.context.is_json {
+            answer.data["ready"] = json!(state == ReadyState::Ready);
+            answer.data["waited_ms"] = json!(found.waited_ms);
+            answer.data["last_answer"] = json!(notes.get(1));
+        } else {
+            let (head, rest) = answer.text.split_once('\n').unwrap_or((&answer.text, ""));
+            let notes: String = notes.iter().map(|note| format!("[arc] {note}\n")).collect();
+            answer.text = format!("{head}\n{notes}{rest}");
+        }
+        Ok(answer)
+    }
+
     /// What a run has printed: all of it folded, or some of its lines.
     fn show(
         &self,
@@ -350,88 +385,96 @@ impl Jobs {
         let number = run.number;
         let max = self.context.max_chars;
         if self.context.is_json {
-            return self.json(&run, lines);
+            return self.json(number, lines);
         }
+        // Whoever has just given the command does not need to read it.
+        let host = match has_command {
+            true => &self.host,
+            false => &self.host.clone().without_commands(),
+        };
         let text = match lines {
-            None => self.host.text(number, max.unwrap_or(DEFAULT_MAX_CHARS))?,
+            None => host.text(number, max.unwrap_or(DEFAULT_MAX_CHARS))?,
             Some(lines) => {
                 let default = match lines {
                     ash::embed::Lines::Range(..) => RANGE_MAX_CHARS,
                     ash::embed::Lines::Last(_) => DEFAULT_MAX_CHARS,
                 };
-                self.host.lines(number, lines, max.unwrap_or(default))?
+                host.lines(number, lines, max.unwrap_or(default))?
             }
         };
         Ok(Answer {
-            text: match has_command {
-                true => text,
-                false => without_command(&text),
-            },
+            text,
             exit: exit_code(&run),
             ..Answer::default()
         })
     }
 
-    fn json(&self, run: &Run, lines: Option<ash::embed::Lines>) -> Result<Answer, Error> {
-        let number = run.number;
-        let record = self.record(number);
-        let record = record.ok_or_else(|| Error::io("the record of the job is gone"))?;
-        let target = Target::new(&record.job, record.now());
-        let max_chars = self.context.max_chars.unwrap_or(DEFAULT_MAX_CHARS);
-        let config = ash::config::Config {
-            max_chars,
-            max_total_chars: usize::MAX,
-            concurrency: 1,
-            detach_after: None,
-            timeout: None,
-            fail_fast: false,
+    /// The fields of `ash`, without what only means something there.
+    fn json(&self, number: u64, lines: Option<ash::embed::Lines>) -> Result<Answer, Error> {
+        let default = match lines {
+            Some(ash::embed::Lines::Range(..)) => RANGE_MAX_CHARS,
+            _ => DEFAULT_MAX_CHARS,
         };
-        let failed = |error| Error::io(format!("cannot read the log of #{number}: {error}"));
-        let targets = std::slice::from_ref(&target);
-        let (data, is_truncated, next) = output::json(targets, &config, None).map_err(failed)?;
-        let mut result = serde_json::to_value(&data.results[0]).expect("it is plain data");
-        self.adapt(&mut result, number);
-        if let Some(lines) = lines {
-            let max = self.context.max_chars.unwrap_or(RANGE_MAX_CHARS);
-            result["output"] = self.host.lines(number, lines, max)?.into();
-        }
+        let max = self.context.max_chars.unwrap_or(default);
+        let printed = self.host.printed(number, lines, max)?;
+        let run = &printed.run;
+        let known = self.known(run.clone());
+        let mut data = json!({
+            "node": self.context.node,
+            "run": number,
+            "job": known.entry.and_then(|entry| entry.name),
+            "request": run.tag,
+            "dir": run.dir,
+            "status": run.status,
+            "exit_code": run.exit_code,
+            "signal": run.signal,
+            "duration_ms": run.duration_ms,
+            "output": printed.output,
+            "truncated": printed.truncated,
+            "omitted_lines": printed.omitted_lines,
+            "error_lines": printed.error_lines,
+            "error_lines_shown": printed.error_lines_shown,
+        });
+        // These are only there if they say something.
+        let mut add = |name: &str, value: Value| {
+            let is_empty = match &value {
+                Value::Null => true,
+                Value::Array(items) => items.is_empty(),
+                Value::Number(number) => number.as_u64() == Some(0),
+                _ => false,
+            };
+            if !is_empty {
+                data[name] = value;
+            }
+        };
+        add("failed_tests", printed.failed_tests.into());
+        add(
+            "failed_tests_unlisted",
+            printed.failed_tests_unlisted.into(),
+        );
+        add("reasons_left_out", printed.reasons_left_out.into());
+        add("start", printed.start.into());
+        add("end", printed.end.into());
+        add("next_line", printed.next_line.into());
+        add("silent_ms", run.silent_ms.into());
+        add("masked_failures", json!(printed.masked_failures));
+        add("notes", json!(printed.notes));
+        let next = match run.is_running() {
+            true => Some(format!(
+                "{} wait {}#{number}",
+                self.context.words.join(" "),
+                self.context.node
+            )),
+            false => printed.more.clone(),
+        };
         Ok(Answer {
             exit: exit_code(run),
-            data: result,
-            is_truncated,
-            next: next.map(|words| self.next(&words)),
+            data,
+            is_truncated: printed.truncated,
+            // No word of it has a space.
+            next: next.map(|next| next.split(' ').map(str::to_owned).collect()),
             ..Answer::default()
         })
-    }
-
-    /// Puts what `arc` knows in the place of what only means something to `ash`.
-    fn adapt(&self, result: &mut Value, number: u64) {
-        let request = self.request_of(number);
-        let entry = request
-            .as_ref()
-            .and_then(|request| self.entry(request).ok().flatten());
-        let fields = result.as_object_mut().expect("it is an object");
-        for name in ["slot", "log"] {
-            fields.remove(name);
-        }
-        fields.insert("node".to_owned(), self.context.node.clone().into());
-        fields.insert("request".to_owned(), request.into());
-        fields.insert("job".to_owned(), entry.and_then(|entry| entry.name).into());
-    }
-
-    /// `ash log 12:22-240` as a command of `arc`.
-    fn next(&self, words: &[String]) -> Vec<String> {
-        let node = &self.context.node;
-        let mut next = self.context.words.clone();
-        let words =
-            words.iter().skip(1).map(
-                |word| match word.starts_with(|c: char| c.is_ascii_digit()) {
-                    true => format!("{node}#{word}"),
-                    false => word.clone(),
-                },
-            );
-        next.extend(words);
-        next
     }
 
     // ----- Log -----
@@ -599,18 +642,14 @@ impl Jobs {
     fn status_of(&self, job: &Job) -> Result<Answer, Error> {
         let known = self.find(job)?;
         let run = &known.run;
-        let record = self.record(run.number);
-        let pid = record.as_ref().and_then(Record::pid);
-        let target = record.map(|record| Target::new(&record.job, record.now()));
-        let silent = target.as_ref().and_then(Target::silent_ms);
         let Context { node, words, .. } = &self.context;
         let words = words.join(" ");
         let time = output::duration(run.duration_ms);
         let mut text = format!("[{node}] {}: {} ({time})", known.title(), end(run));
-        if let Some(pid) = pid {
+        if let Some(pid) = run.pid {
             text += &format!(" pid {pid}");
         }
-        if let Some(silent) = silent.filter(|silent| *silent >= 1000) {
+        if let Some(silent) = run.silent_ms.filter(|silent| *silent >= 1000) {
             text += &format!(", no output for {}", output::duration(silent));
         }
         text += &format!(
@@ -629,9 +668,9 @@ impl Jobs {
             "status": run.status,
             "exit_code": run.exit_code,
             "signal": run.signal,
-            "pid": pid,
+            "pid": run.pid,
             "duration_ms": run.duration_ms,
-            "silent_ms": silent,
+            "silent_ms": run.silent_ms,
             "session": known.entry.as_ref().map(|entry| entry.caller.session.clone()),
             "host": known.entry.as_ref().map(|entry| entry.caller.host.clone()),
         });
@@ -718,17 +757,6 @@ fn lines(lines: Lines) -> ash::embed::Lines {
 }
 
 /// Whoever has just typed the command need not read it again.
-fn without_command(text: &str) -> String {
-    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
-    if lines
-        .get(1)
-        .is_some_and(|line| line.starts_with("[arc] Command: "))
-    {
-        lines.remove(1);
-    }
-    lines.concat()
-}
-
 /// That of the command, or what stands for how it is.
 fn exit_code(run: &Run) -> i32 {
     match run.exit_code {

@@ -119,10 +119,22 @@ pub struct Run {
     pub form: Form,
     /// Of the node.
     pub env: Variables,
+    /// Files there with more of them. A relative path counts from the workdir.
+    pub env_files: Vec<String>,
+    /// Wait for that instead of the end.
+    pub ready: Option<Ready>,
     /// `None` for a service.
     pub time_limit_ms: Option<u64>,
-    /// How long to wait for the end.
+    /// How long to wait for that, or for the end.
     pub wait_ms: u64,
+}
+
+/// When a service counts as ready: as soon as all of these hold that are given.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ready {
+    pub port: Option<u16>,
+    pub http: Option<String>,
+    pub pattern: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -31,6 +31,8 @@ const DEFAULT_DETACH_AFTER: Duration = Duration::from_secs(15);
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Below the 120 seconds after which some hosts stop a command.
 const DEFAULT_WAIT: Duration = Duration::from_secs(110);
+/// A command that cannot work often ends at once, so it is worth to look so long.
+const GLANCE: Duration = Duration::from_millis(300);
 const DEFAULT_GRACE: Duration = Duration::from_secs(5);
 /// For each node of `arc status`.
 const PROBE: Duration = Duration::from_secs(5);
@@ -169,7 +171,8 @@ fn launch(
         Job::Request(id.clone()),
         true,
         &|passed| {
-            let wait = job.wait.saturating_sub(passed);
+            // Also if the connection took longer than all of it.
+            let wait = job.wait.saturating_sub(passed).max(GLANCE.min(job.wait));
             Request::Run(request::Run {
                 wait_ms: wait.as_millis() as u64,
                 ..request.clone()
@@ -391,8 +394,7 @@ pub fn start(context: &Context, args: StartArgs, has_dashes: bool) -> Result<Res
         dir: args.place.dir.clone(),
         form: form(args.command, args.place, has_dashes, &call)?,
         time_limit: args.timeout.filter(|limit| !limit.is_zero()),
-        // A command that cannot work often ends at once.
-        wait: Duration::from_millis(300),
+        wait: GLANCE,
     };
     let mut response = launch(context, "start", job, false)?;
     if response.exit == exit::RUNNING {

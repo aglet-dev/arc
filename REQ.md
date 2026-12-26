@@ -293,6 +293,8 @@ arc run -n linux --script ./fix.sh -- first second
 
 * **`arc start <NODE>:<NAME> [-C <DIR>] [--wait-port <PORT>] [--wait-pattern <REGEX>] [--wait-http <URL>] [--wait-timeout <DUR>] [--timeout <DUR>] <命令>`**：启动常驻服务。命令的写法与 `arc run` 相同，包括 `--script`。就绪条件与 `ash start` 相同，都在远端检查。
 
+  * 只有确认服务正在运行（有就绪条件时为已就绪）才返回 `0`。连接断开且没有恢复时为 `75`，服务自己以 `75` 结束时按失败处理。
+
   * **默认没有时限**，一直运行到有人停止它；需要期限时用 `--timeout`。不采用 `ash` 闲置 12 小时即结束会话的规则。
 
   * 名称在同一节点内唯一，不分会话。同名任务仍在运行时以 `125` 退出。

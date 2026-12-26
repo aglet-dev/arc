@@ -300,16 +300,7 @@ pub fn start(context: &Context, args: StartArgs, has_dashes: bool) -> Result<Res
         form: form(args.command, args.place, has_dashes, &call)?,
         time_limit: args.timeout.filter(|limit| !limit.is_zero()),
     };
-    let mut all = launch(context, on, job, None)?;
-    for one in &mut all {
-        if let Came::Answer(answer) = &mut one.came
-            && answer.is_open()
-            && !has_condition
-        {
-            // That is what was asked for.
-            answer.exit = 0;
-        }
-    }
+    let all = launch(context, on, job, None)?;
     let report = Report {
         context,
         command: "start",

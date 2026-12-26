@@ -168,6 +168,10 @@ fn run(request: Run, to: &Sender, from: impl Read + Send + 'static) -> Result<An
         Some(_) => jobs.wait_until_ready(number, wait)?,
         None => jobs.wait(number, Some(wait), false)?,
     };
+    if request.name.is_some() && request.ready.is_none() && answer.is_open() {
+        // That is what a service was started for.
+        answer.exit = 0;
+    }
     answer.notes.extend(environment.problem);
     Ok(answer)
 }

@@ -1,6 +1,6 @@
 ---
 name: arc-run
-description: Runs a command, a command line or a local script on another machine, or on several at once, with arc run, and prints the exit code and the part of the output that matters. Use it whenever you would write ssh HOST COMMAND, above all when the command may take long, may print a lot, has quotes and other signs that a second shell would change, or is for more than one machine.
+description: Runs a command, a command line or a local script on another machine, or on several at once, with arc run, and prints the exit code and the part of the output that matters. Use it whenever you would write ssh HOST COMMAND, above all when the command may take long, may print a lot, or has quotes and other signs that a second shell would change.
 ---
 
 # arc run
@@ -55,16 +55,16 @@ arc run --all -j 1 --fail-fast --detach-after 10m --script ./fix.sh     # one af
   they name every node on which something is not as it should be.
 - If a name or a tag is unknown, nothing runs anywhere.
 - A node that does not answer does not stop the others. `Retry:` has the command for those on which
-  nothing was run, so do not repeat the whole call.
+  nothing was run. Do not repeat the whole call.
 - The exit code is that of the first failure in the output, or else 125 if nothing was run on some node, or
   else 75 if a job still runs. **It is 0 only if all have succeeded.**
 - With `--skip-offline`, a node that does not answer is only listed. One that refuses the login still
   counts.
 - A job that goes on after `--detach-after` gives its place in `-j` to the next node.
-- `--fail-fast` ends the command on the other nodes after a failure, and does not start it on the rest. It
-  only works until `arc` returns or is interrupted, so nothing is started either after a job that
+- `--fail-fast` ends the command on the others after a failure, and starts it nowhere else. It only
+  works until `arc` returns or is interrupted, so nothing is started either after a job that
   outlasts `--detach-after`. Give enough time.
-- `arc push` has one destination, so call it for each node before.
+- `arc push` has one destination, so call it for each node.
 
 ## Where it runs, and with what
 

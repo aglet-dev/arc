@@ -6,7 +6,7 @@
 >
 > **工具名称**：`arc` (Agent Remote Control)
 >
-> **文档版本**：v0.2.0（各版改动见第 9 节）
+> **文档版本**：v0.3.0（各版改动见第 9 节）
 >
 > **目标形态**：单文件、零运行时依赖的 Rust 二进制，同一二进制同时充当 Client 与 Runner
 >
@@ -33,7 +33,7 @@
 * 不是配置管理工具（如 Ansible）。
 * 不做后台持续双向文件同步（如 Syncthing / Mutagen）。
 * 不提供交互式远程终端（PTY）。
-* 不做桌面界面自动化（截图、点击、输入）。Windows 上的这类工作仍由旧项目 `agent-rt/arc` 承担，见 5.2。
+* 不做桌面界面自动化（Windows 与 Android 的截图、点击、输入）。如有需要，另做独立的工具。
 * 不是沙箱：能登录远端 SSH 账号的人，就能以该账号执行任何命令。
 
 ## 2. 核心设计原则（不可妥协的边界）
@@ -71,7 +71,7 @@
 #### `arc node add <NAME> <SSH_DEST> [--tag <TAG>]... [--workdir <DIR>] [--env KEY=VAL]...`
 
 ```sh
-arc node add linux build@100.64.0.7 --tag x86_64 --workdir ~/work
+arc node add linux build@100.64.0.7 --tag builder --workdir '~/work'
 arc node add gpu gpu-01                # ~/.ssh/config 中的 Host
 ```
 
@@ -93,15 +93,23 @@ arc node add gpu gpu-01                # ~/.ssh/config 中的 Host
 
 * `<NAME>` 只允许小写字母、数字、`-` 与 `_`，且至少含一个字母。
 
-* `--workdir` 是远端路径，默认为远端用户的主目录。
+* `--workdir` 是远端路径，默认为远端用户的主目录。含 `~` 时须加引号，否则本地 Shell 会先把它展开为本机的主目录；此时报错并给出正确的写法。
 
 * 配置写入 `~/.config/arc/nodes.toml`，权限 `0600`。`--env` 的值以明文保存，密钥应改用远端的 `--env-file`，这一点写入 Skill。
 
 #### `arc node rm <NAME>` / `arc node ls`
 
-* `rm` 只删除本地配置。远端仍有任务在运行时，列出它们，以 `125` 退出，加 `--force` 才移除。节点连不上而无法确认时同样处理。
+* `rm` 只删除本地配置。远端仍有任务在运行，或仍有端口转发到该节点时，列出它们，以 `125` 退出，加 `--force` 才移除，并结束这些转发。节点连不上而无法确认时同样处理。
 
 * `ls` 列出节点、地址、标签与工作目录，环境变量只显示名称。不发起连接。
+
+#### `arc node doctor <NAME>`
+
+* 依次检查登录、系统、Runner、登录环境、工作目录与断线后任务能否存活，逐项列出结果，失败的写明原因与下一步。
+
+* 前一项失败而无法继续的，写明没有检查，不算通过。全部通过时为 `0`，否则为 `125`。
+
+* 缺少 Runner 时补装，并重新读取登录环境。除此以外不改动远端，也不影响正在运行的任务。
 
 #### `arc status [<NODE>] [--all-sessions]`
 
@@ -151,7 +159,7 @@ Host home-box
 
 * **来源**：两端平台相同时，直接上传 Client 自身。否则由 Client 从 GitHub Releases 下载同一版本，按发布的 `SHA256SUMS` 校验后上传，因此远端不需要访问外网。校验不符时不安装。
 
-* 可用 `--runner-binary <PATH>` 指定本地文件，用于开发版与无法访问 GitHub 的环境。
+* `node add` 与 `node refresh` 可用 `--runner-binary <PATH>` 指定本地文件，用于开发版与无法访问 GitHub 的环境。
 
 * Linux 版本以 musl 静态链接，不依赖远端的 glibc 版本。
 
@@ -167,7 +175,7 @@ Host home-box
 
 * SSH 直接执行命令时，通常不会读取登录 Shell 的配置，`cargo`、`node` 等因此不在 `PATH` 中。Runner 以登录 Shell 取得一次环境变量并缓存，任务以此为基础启动。
 
-* 读取时限为 10 秒。失败时改用 SSH 会话自身的环境，并在输出中注明。
+* 先以交互式登录 Shell 读取，因为许多程序只把 `PATH` 写入 `.bashrc` 或 `.zshrc`；6 秒内没有结果时改用非交互的登录 Shell。总时限为 10 秒。失败时改用 SSH 会话自身的环境，并在输出中注明。
 
 * 缓存在 `node add` 时更新，也可用 `arc node refresh <NAME>` 手动更新。找不到程序（`127`）时，提示可以执行该命令。
 
@@ -181,18 +189,29 @@ Host home-box
 
 * 仍然不行时以 `125` 退出，说明原因，并给出需要用户或管理员执行的命令（如 `loginctl enable-linger`）。`arc` 不自行更改系统设置。
 
-* **远端重启**后，未完成的任务状态为 `lost`，日志保留，不自动重跑。
+* **远端重启**后，日志保留，任务不自动重跑。正常重启时系统会先发出 SIGTERM，因此未完成的任务通常为 `stopped`（`143`）；断电或崩溃时为 `lost`。
+
+* **多台机器共用主目录**（如 NFS）时，各用各的状态目录，以 `/etc/machine-id` 区分，否则会把对方运行中的任务误认为 `lost`。
 
 ### 3.3 `arc run`
 
-`arc run -n <NODE> [-C <DIR>] [OPTIONS] (-- <CMD> [ARG...] | '<命令行>' | --shell <STRING>)`
+`arc run -n <NODE> [-C <DIR>] [OPTIONS] (-- <CMD> [ARG...] | '<命令行>' | --shell <STRING> | --script <FILE> [-- ARG...])`
 
 ```sh
 arc run -n linux -C api -- cargo test --lib
 arc run -n linux 'cargo build --release && ./target/release/app --version'
+arc run -n linux --script ./fix.sh -- first second
 ```
 
-* 命令的三种写法、支持的语法与报错方式与 `ash` 完全相同。
+* 命令的前三种写法、支持的语法与报错方式与 `ash` 完全相同。
+
+* **`--script <FILE>`**：把本地脚本的内容随请求发到远端执行，不必先推送，也没有引号问题。`-` 表示从标准输入读取，`--` 之后是脚本的参数。
+
+  * 由 `#!` 行决定用什么执行；没有时看扩展名（`sh`、`bash`、`zsh`、`fish`、`py`、`js`、`rb`、`pl`、`lua`），没有扩展名时用 `sh`，扩展名未知时报错，不猜测。
+
+  * 在 `-C` 的目录中执行。脚本存放在远端的状态目录中，权限 `0700`，与日志一起在 7 天后删除。
+
+  * 上限 1 MB。二进制文件，以及 `#!` 行带有 Windows 换行符的脚本，在本地直接报错。
 
 * **`-C` 是远端路径**，相对路径以节点的 `--workdir` 为基准，省略时即为该目录。目录不存在时以 `125` 退出，不执行。
 
@@ -205,8 +224,8 @@ arc run -n linux 'cargo build --release && ./target/release/app --version'
 | `--json` / `--raw` | 与 `ash` 相同，互斥 |
 | `--detach-after <DUR>` | 默认 `15s`。到时仍未结束则返回 `75`，任务继续运行 |
 | `--timeout <DUR>` | 硬上限，默认 30 分钟，在远端计时，与连接无关；`0` 表示不限时 |
-| `--max-chars <N>` / `--max-total-chars <N>` | 单个节点与总输出的字符预算 |
-| `--env-file <REMOTE_PATH>` | 读取**远端**的文件，其中的值在输出中遮盖 |
+| `--max-chars <N>` | 单个节点的字符预算。总输出的预算 `--max-total-chars` 随多节点加入 |
+| `--env-file <REMOTE_PATH>` | 读取**远端**的文件，相对路径以 `--workdir` 为基准，其中的值在输出中遮盖 |
 
 * `--stdin` 与 `--full` 暂不支持，使用时报错。
 
@@ -272,7 +291,7 @@ arc run -n linux 'cargo build --release && ./target/release/app --version'
 
 * 名称至少含一个字母，因此 `<NODE>:<ID>` 也可接受，等同于 `<NODE>#<ID>`，供 `#` 有特殊含义的 Shell 使用。
 
-* **`arc start <NODE>:<NAME> [-C <DIR>] [--wait-port <PORT>] [--wait-pattern <REGEX>] [--wait-http <URL>] [--wait-timeout <DUR>] [--timeout <DUR>] <命令>`**：启动常驻服务。就绪条件与 `ash start` 相同，都在远端检查。
+* **`arc start <NODE>:<NAME> [-C <DIR>] [--wait-port <PORT>] [--wait-pattern <REGEX>] [--wait-http <URL>] [--wait-timeout <DUR>] [--timeout <DUR>] <命令>`**：启动常驻服务。命令的写法与 `arc run` 相同，包括 `--script`。就绪条件与 `ash start` 相同，都在远端检查。
 
   * **默认没有时限**，一直运行到有人停止它；需要期限时用 `--timeout`。不采用 `ash` 闲置 12 小时即结束会话的规则。
 
@@ -304,7 +323,7 @@ arc run -n linux 'cargo build --release && ./target/release/app --version'
 
 ### 3.6 `arc push`
 
-`arc push <LOCAL_DIR> <NODE>:<REMOTE_DIR> [--exclude <GLOB>]... [--include <GLOB>]... [--dry-run] [--force]`
+`arc push <LOCAL_PATH> <NODE>:<REMOTE_PATH> [--exclude <GLOB>]... [--include <GLOB>]... [--dry-run] [--force]`
 
 * **范围**：
 
@@ -330,6 +349,12 @@ arc run -n linux 'cargo build --release && ./target/release/app --version'
 
   * 清单之外已有同名文件，且内容与本地不同。内容相同时直接纳入清单。
 
+  * 从另一个目录或另一台机器推送到同一目标，且会删除上一来源的文件时，停止并列出。否则误把别的目录推到这里，会删掉整个项目。
+
+  * 没有任何可推送的文件时报错，以免删除全部文件。
+
+* **单个文件**：`<LOCAL_PATH>` 是文件时只推送它，即使它被忽略。目标是已有的目录或以 `/` 结尾时放入其中，否则作为文件名。冲突规则相同，不删除任何文件，并与整个目录的推送共用一份清单。
+
 * **安全写入**：先接收全部文件再逐个以改名替换，中途断线不会留下写了一半的文件，再次推送即可补齐。同一目录同时只允许一次推送。
 
 * 保留可执行位。符号链接按链接本身传输，指向推送目录之外的报错。远端路径经过符号链接离开目标目录时拒绝写入。大小写不同而在远端相互冲突的文件名报错。
@@ -342,13 +367,39 @@ arc run -n linux 'cargo build --release && ./target/release/app --version'
 
 `arc pull <NODE>:<REMOTE_PATH> <LOCAL_PATH> [--force]`
 
-* 拉取单个文件或目录，压缩传输，保留可执行位。写明要什么就拉什么，不应用忽略规则。
+* 拉取单个文件或目录，压缩传输，保留可执行位。写明要什么就拉什么，不应用忽略规则。文件的目标是已有目录时放入其中；目录则把其中的内容放入目标目录。
 
 * 本地已有内容不同的同名文件时，若它是上次由 `arc pull` 写入且未再改动，直接覆盖；否则停止并列出，加 `--force` 才覆盖。不删除本地文件。
 
 * 不信任远端给出的路径：绝对路径、`..`，以及指向目标目录之外的符号链接一律拒绝。
 
-### 3.8 退出码
+### 3.8 `arc forward`
+
+`arc forward -n <NODE> ([<LOCAL>:]<PORT> | <LOCAL>:<HOST>:<PORT>) [--listen <ADDR>]`
+
+```sh
+arc forward -n linux 8080                 # 本机 localhost:8080 → 远端 localhost:8080
+arc forward -n linux 0:8080               # 本机任选一个空闲端口
+arc forward -n linux 5432:db.internal:5432
+arc forward --list
+arc forward --stop 8080                   # 或 --stop --all
+```
+
+* **命令立即返回，端口在后台保持**，直到 `--stop` 或本机重启。由一个独立的小进程持有端口，每个连接经系统的 `ssh` 单独转发，并复用已有的 SSH 连接。
+
+* **网络中断后不必重新执行**：端口一直在，已有的连接断开，网络恢复后新的连接照常工作。直接使用 `ssh -L` 时，断线后端口随之消失。
+
+* **默认只监听本机**（`127.0.0.1` 与 `::1`）。`--listen <ADDR>` 改为其他地址，并注明能访问该地址的人都可以使用。
+
+* 建立时实际尝试连接一次。登录失败或 `sshd` 禁止转发时以 `125` 退出，不留下端口。远端端口尚无程序监听时注明一行，仍然建立，因为服务可能稍后才启动。
+
+* 本机端口已被占用时以 `125` 退出，写明占用者是否为另一个转发，并给出改用空闲端口的命令。完全相同的转发已经存在时视为成功。
+
+* `--list` 列出全部转发，以及最近一次连接失败的原因。归属与任务相同：`--stop --all` 只结束本会话的，结束其他会话的须加 `--force`。
+
+* 只做本机到远端的方向，只支持 TCP。
+
+### 3.9 退出码
 
 | 退出码 | 含义 |
 | ----- | ----- |
@@ -366,7 +417,7 @@ arc run -n linux 'cargo build --release && ./target/release/app --version'
 
 * 需要严格区分时，使用 `--json` 中的 `status`。
 
-### 3.9 JSON 输出
+### 3.10 JSON 输出
 
 * 外层结构与 `ard`、`aed`、`ash` 相同：`{ schema, ok, command, data, truncated, next, error }`。
 
@@ -374,9 +425,11 @@ arc run -n linux 'cargo build --release && ./target/release/app --version'
 
 * `next` 为可直接执行的命令参数数组，规则与 `ash` 相同。
 
-### 3.10 帮助信息
+### 3.11 帮助信息
 
 * 与 `ash` 相同：`arc --help`、`arc skills` 与 `arc skills <COMMAND>` 输出符合 Agent Skills 规范的英文 `SKILL.md`，选项列表由 `clap` 生成，只写当前版本已实现的命令。
+
+* Skill 与 README 中的示例由测试逐条执行。
 
 * 总 Skill 开头给出完整的闭环示例：
 
@@ -412,13 +465,20 @@ arc/
     ├── main.rs       # clap CLI 入口，含 `runner` 与监管进程的隐藏子命令
     ├── lib.rs
     ├── config.rs     # nodes.toml 读写与权限校验
-    ├── proto.rs      # 帧编解码、握手、请求与响应
-    ├── transport.rs  # 传输层接口与 SSH 实现
+    ├── proto.rs      # 帧编解码、握手、心跳
+    ├── request.rs    # 请求与响应的内容
+    ├── transport.rs  # 传输层：系统的 ssh
     ├── deploy.rs     # Runner 下载、校验、上传与旧版本清理
-    ├── client.rs     # 请求、重连与输出；Phase 2 起含多节点扇出
-    ├── runner.rs     # 远端：登记请求、启动任务、等待与读取日志
+    ├── client.rs     # 连接、补装与重连；Phase 2 起含多节点扇出
+    ├── forward.rs    # 持有本机端口的后台进程
+    ├── runner.rs     # 远端：处理一个请求
+    ├── jobs.rs       # 远端：登记请求、归属、启动、等待与读取日志
+    ├── script.rs     # --script
     ├── remote_env.rs # 登录 Shell 环境的读取与缓存
+    ├── survival.rs   # 注销后能否存活的实测与 systemd-run
+    ├── tree.rs       # 推送范围、哈希缓存与路径检查
     ├── sync.rs       # push / pull 的清单、比较与传输
+    ├── commands/     # 各命令：从选项到输出
     └── skills.rs     # SKILL.md
 ```
 
@@ -426,11 +486,11 @@ arc/
 
 * **不引入异步运行时**：`ash` 与 `ard` 均为同步代码，Phase 1 与 Phase 2 以线程和子进程实现即可。
 
-* **依赖**：`clap`、`serde`、`serde_json`、`ignore`、`blake3`、`zstd`，以及 `ash` 与 `ard`。下载 Runner 优先调用系统的 `curl`，避免引入 TLS 库。
+* **依赖**：`clap`、`serde`、`serde_json`、`ignore`、`blake3`、`zstd`、`libc`，以及 `ash` 与 `ard`。另有 `toml`（读写 `nodes.toml`）与 `sha2`（校验 `SHA256SUMS`）。下载 Runner 优先调用系统的 `curl`，避免引入 TLS 库。
 
 ### 5.1 `ash` 须先完成的改动
 
-核对的版本为 `ash` 0.6.2。这些改动在 `ash` 仓库中完成：
+以下改动已在 `ash` 仓库中完成，接口为 `ash::embed`，`arc` 以子模块固定到所用的提交：
 
 1. **Linux 成为正式支持的平台**：CI 覆盖 `x86_64` 与 `aarch64`（musl）。目前只正式支持 Apple 芯片的 Mac。
 
@@ -442,11 +502,30 @@ arc/
 
 5. **`ash eval` 改为可选 feature**，使 `arc` 不必包含 JS 引擎。
 
+6. **库接口补齐**：`--env-file` 与遮盖、由调用方填写的标记（用于请求 ID）、服务的就绪条件，以及供 `--json` 使用的结构化结果。
+
+发布前还须由 `ash` 固定任务记录的格式，并以旧记录的样本测试：节点上可能同时有新旧两个版本启动的任务，见 3.2。
+
 监管进程以当前程序的隐藏子命令启动，因此 `arc` 的 `main` 也须识别它。
 
 ### 5.2 与 `agent-rt/arc` 的关系
 
-`agent-rt/arc`（0.8.0）是同名的早期项目，由 macOS 控制 Windows，重点是界面自动化，也有命令执行与文件同步。本项目重新实现，不在其代码上修改，原因是执行模型不同：旧版在连接关闭时终止正在执行的命令，`--detach` 的任务只留下 PID 与日志路径，没有退出码、等待与归属。
+`agent-rt/arc`（0.8.0）是同名的早期项目，由 macOS 控制 Windows，重点是界面自动化，也有命令执行与文件同步。**它不再维护，本项目直接使用 `arc` 这个名称**。本项目重新实现，没有使用其代码。
+
+**安装**：两者都有 `run`、`push`、`pull` 与 `wait`，但含义不同，不能同时放在 `PATH` 中。README 与发布说明提醒先移除旧版。配置同在 `~/.config/arc/`，但文件名不同（旧版为 `config.toml`，本项目为 `nodes.toml`），本项目不读取也不修改旧版的文件。
+
+**从旧版采纳的功能**：端口转发（3.8）、远端执行本地脚本（`--script`）、`doctor`，以及推送单个文件。
+
+**以后再考虑**：
+
+* `arc watch`：本地文件变化时自动推送并重新执行，在 Phase 2 之后评估。
+* MCP server：有客户端确实需要时再做。
+
+**不采纳**：
+
+* `cat`、`tail`、`ps`、`kill`、`whoami`：以 `arc run`、`arc log` 与 `arc stop` 完成。
+* 中继服务：SSH 加 `ProxyCommand` 已能连接 NAT 后的机器。
+* 桌面界面自动化：见第 1 节。
 
 **可借鉴的经验**：
 
@@ -454,13 +533,7 @@ arc/
 
 * **以直接子进程的退出为准**：后代进程可能一直占用输出管道，不能等管道关闭才算结束。`ash` 已有相应规则。
 
-* **常驻 Runner 的鉴权**（Phase 3）：旧版已实现 SPAKE2 配对、Noise 加密、中继，以及按 Tailscale 身份验证。评估 iroh 时一并比较。
-
-* **本地脚本直接在远端执行**：旧版的 `arc run ./fix.ps1` 不需要先推送，也没有引号问题。本项目可用 `push` 或 `--shell` 代替，是否增加专门的选项，待 Phase 1 试用后决定。
-
-* **端口转发**：旧版有 `arc forward`。本项目使用 SSH，直接用 `ssh -L` 即可，写入 Skill。
-
-**名称冲突**：两者的程序都叫 `arc`，且都有 `run`、`push`、`pull` 与 `wait`，但含义不同，不能同时放在 `PATH` 中。处理方式见第 8 节。配置同在 `~/.config/arc/`，但文件名不同（旧版为 `config.toml`，本项目为 `nodes.toml`），本项目不读取也不修改旧版的文件。
+* **常驻 Runner 的鉴权**（Phase 3）：旧版已实现 SPAKE2 配对、Noise 加密，以及按 Tailscale 身份验证。评估 iroh 时一并比较。
 
 ## 6. 里程碑规划 (Roadmap)
 
@@ -471,17 +544,20 @@ arc/
 
 ### Phase 1 — 单节点闭环 (v0.1.0)
 
-* [ ] SSH 传输、协议握手、自动部署与环境变量读取。
-* [ ] `arc node add / rm / ls / refresh` 与 `arc status`。
-* [ ] `arc run`（单节点）、远端折叠、`--json` 与退出码。
-* [ ] 请求去重、自动重连，以及 `arc start / wait / log / stop` 与任务归属。
-* [ ] `arc push` 与 `arc pull`。
-* [ ] `arc --help` 与 `arc skills`。
+* [x] SSH 传输、协议握手、自动部署与环境变量读取。
+* [x] `arc node add / rm / ls / refresh / doctor` 与 `arc status`。
+* [x] `arc run`（单节点，含 `--script`）、远端折叠、`--json` 与退出码。
+* [x] 请求去重、自动重连，以及 `arc start / wait / log / stop` 与任务归属。
+* [x] `arc push`（目录与单个文件）与 `arc pull`。
+* [x] `arc forward`。
+* [x] `arc --help` 与 `arc skills`。
+* [ ] 按第 7 节逐条验收后发布。
 
 ### Phase 2 — 多节点 (v0.2.0)
 
 * [ ] 可重复的 `-n`、`--tag`、`--all` 与 `-j`，分组输出与汇总。
 * [ ] 连不上的节点、`--skip-offline` 与 `--fail-fast`。
+* [ ] 完成后评估 `arc watch`。
 
 ### Phase 3 — 更多平台与传输 (v0.3.0)
 
@@ -532,11 +608,19 @@ arc/
 
 16. **未授权**：SSH 登录失败或主机密钥未知时，不执行任何命令，也不等待输入。
 
+17. **端口转发**：转发远端的服务后，本机可以访问，且同时支持多个连接。断网再恢复后，不重新执行命令，新的连接照常工作。端口只监听本机地址；被占用时报错；`sshd` 禁止转发时报错，不留下端口。
+
+18. **本地脚本**：`--script` 执行没有推送过的脚本，参数逐字节相同，退出码为脚本自身的。`#!` 行优先于扩展名，标准输入同样可用。
+
+19. **推送单个文件**：写入指定的路径，不删除任何文件；远端改过时不覆盖；之后推送整个目录时，不会把它当作冲突。
+
+20. **`doctor`**：节点正常时全部通过；登录 Shell 卡住、工作目录不存在或任务不能存活时，指出对应的一项，以 `125` 退出。
+
 **Phase 2**
 
-17. **多节点**：对 1 台 Linux 与 1 台 macOS 执行 `arc run --all`，输出按节点分组，不混行，退出码符合 3.8。
+21. **多节点**：对 1 台 Linux 与 1 台 macOS 执行 `arc run --all`，输出按节点分组，不混行，退出码符合 3.9。
 
-18. **不误报成功**：3 个节点中 1 个连不上、其余成功时，返回 `125` 并列出该节点；加 `--skip-offline` 时返回 `0`，仍列出该节点。
+22. **不误报成功**：3 个节点中 1 个连不上、其余成功时，返回 `125` 并列出该节点；加 `--skip-offline` 时返回 `0`，仍列出该节点。
 
 ## 8. 待确认的默认值
 
@@ -544,9 +628,11 @@ arc/
 
 | 项目 | 默认值 | 理由 |
 | ----- | ----- | ----- |
-| 与旧版 `arc` 的名称冲突 | 本项目使用 `arc`，旧版程序改名 | 旧版只用于 Windows 界面自动化。旧版改名前，两者不能同时安装 |
 | `--env-file` 读取哪一端的文件 | 远端 | 密钥不经过本机，也与 `ash` 只记录路径的做法一致 |
 | 推送遇到冲突 | 全部不写入 | 避免远端处于新旧混合的状态 |
+| 从另一来源推送且会删除文件 | 停止，`--force` 才继续 | 误推别的目录会删掉整个项目 |
+| 端口转发的方式 | 立即返回，后台保持，只监听本机 | Agent 不能一直占用一次调用；对外开放应当写明 |
+| `--script` 的上限 | 1 MB | 更大的多半不是脚本，应当推送 |
 | 自动重连的时长 | 10 秒 | 能覆盖短暂抖动，又不让 Agent 久等 |
 | 探测节点的时限 | 5 秒 | 与 SSH 握手的常见耗时相比留有余量 |
 | 日志与请求登记的保留时间 | 7 天 | 与 `ash` 相同 |
@@ -555,7 +641,26 @@ arc/
 
 ## 9. 改动记录
 
-### 9.1 v0.2.0（相对 v0.1.0）
+### 9.1 v0.3.0（相对 v0.2.0）
+
+| 改动 | 原因 |
+| ----- | ----- |
+| 新增 3.8 `arc forward` | 按要求加入。`ssh -L` 断线后端口随之消失，也不便由 Agent 管理 |
+| 新增 `--script`、`arc node doctor` 与单个文件的推送 | 由旧版采纳，按要求加入 |
+| 直接使用 `arc` 这个名称，改写 5.2 | `agent-rt/arc` 不再维护 |
+| 桌面界面自动化改为由独立的工具承担 | 同上，不再有旧项目可用 |
+| 写明不采纳的旧功能，以及以后再考虑的 `arc watch` 与 MCP server | 避免反复讨论 |
+| 从另一来源推送且会删除文件时停止 | 实现时发现：误推别的目录会删掉整个项目 |
+| 没有可推送的文件时报错 | 同上，否则会删除全部文件 |
+| 先以交互式登录 Shell 读取环境 | 许多程序只把 `PATH` 写入 `.bashrc` 或 `.zshrc` |
+| 正常重启后的任务可为 `stopped` | 系统先发出 SIGTERM，与 `arc stop` 的结果相同 |
+| 多台机器共用主目录时分开存放状态 | 否则会把其他机器上的任务误认为 `lost` |
+| 示例中的 `~/work` 加上引号 | 不加时由本地 Shell 展开，指向错误的目录 |
+| 增加依赖 `toml` 与 `sha2` | 读写配置，以及校验发布的程序 |
+| `--max-total-chars` 移至 Phase 2 | 单节点时与 `--max-chars` 相同 |
+| 验收标准增加第 17 至 20 条，Phase 2 的顺延为第 21、22 条 | 对应新增的功能 |
+
+### 9.2 v0.2.0（相对 v0.1.0）
 
 | 改动 | 原因 |
 | ----- | ----- |

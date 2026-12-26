@@ -18,6 +18,7 @@ use crate::model::{Error, ErrorCode};
 /// Below the home directory, one for each build.
 pub const RUNNERS: &str = ".local/share/arc";
 const STATE: &str = ".local/state/arc";
+const MACHINES: &str = "machines";
 const CONFIG: &str = ".config/arc";
 
 pub fn home() -> Result<PathBuf, Error> {
@@ -27,8 +28,46 @@ pub fn home() -> Result<PathBuf, Error> {
 }
 
 /// What `arc` keeps on this machine, as a client or as a runner.
+///
+/// Several machines can share a home directory, as in a cluster. The processes of
+/// one mean nothing to another, so each but the first has a folder of its own.
 pub fn state() -> Result<PathBuf, Error> {
-    private_below(&home()?, STATE)
+    let all = private_below(&home()?, STATE)?;
+    match machine() {
+        Some(machine) => state_of(all, &machine),
+        None => Ok(all),
+    }
+}
+
+fn state_of(all: PathBuf, machine: &str) -> Result<PathBuf, Error> {
+    let first = all.join("machine");
+    match load::<String>(&first)? {
+        Some(first) if first != machine => {
+            let folder = all.join(MACHINES).join(machine);
+            private_folder(&all.join(MACHINES))?;
+            private_folder(&folder)?;
+            Ok(folder)
+        }
+        Some(_) => Ok(all),
+        None => {
+            save(&first, &machine)?;
+            Ok(all)
+        }
+    }
+}
+
+/// Whether another machine uses the same home directory.
+pub fn is_shared() -> bool {
+    home().is_ok_and(|home| home.join(STATE).join(MACHINES).exists())
+}
+
+/// Tells this machine from others. `None` where nothing does: a Mac has no such
+/// file, and hardly ever shares a home directory.
+fn machine() -> Option<String> {
+    let id = fs::read("/etc/machine-id").ok()?;
+    let id = id.trim_ascii();
+    // The number itself is not for others to see.
+    (id.len() == 32).then(|| blake3::hash(id).to_hex()[..16].to_owned())
 }
 
 pub fn config() -> Result<PathBuf, Error> {
@@ -246,6 +285,18 @@ mod tests {
         ] {
             assert_eq!(expand(given), Path::new(expected), "{given}");
         }
+    }
+
+    #[test]
+    fn machines_with_one_home_do_not_mix() {
+        let all = env::temp_dir().join(format!("arc-files-{}", unique()));
+        fs::create_dir(&all).unwrap();
+        let of = |machine: &str| state_of(all.clone(), machine).unwrap();
+        assert_eq!(of("a"), all);
+        assert_eq!(of("b"), all.join("machines/b"));
+        assert_eq!(of("a"), all);
+        assert_eq!(of("b"), all.join("machines/b"));
+        fs::remove_dir_all(&all).unwrap();
     }
 
     #[test]

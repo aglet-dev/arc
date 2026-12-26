@@ -314,6 +314,10 @@ fn is_runner(folder: &Path) -> bool {
 /// Deletes the runners that nobody has used for a week, but none that a job
 /// still needs.
 pub fn delete_old(is_needed: impl Fn(&str) -> bool) {
+    // Nobody here knows what runs on the other machine.
+    if files::is_shared() {
+        return;
+    }
     let Ok(all) = files::home().map(|home| home.join(RUNNERS)) else {
         return;
     };

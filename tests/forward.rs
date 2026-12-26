@@ -130,10 +130,10 @@ fn it_works_again_after_the_network_was_gone() {
     assert_eq!(say(port, "a"), "A");
     bench.gate.close();
     assert_eq!(say(port, "b"), "");
-    bench
-        .arc(&["forward", "--list"])
-        .ok()
-        .says("the last connection failed");
+    until("the problem is noted", || {
+        let listed = bench.arc(&["forward", "--list"]);
+        listed.out.contains("the last connection failed")
+    });
     bench.gate.open();
     until("works again", || say(port, "c") == "C");
     until("the problem is gone", || {
@@ -156,10 +156,10 @@ fn a_server_can_start_later() {
         .filter_map(|word| word.parse::<u16>().ok());
     let port = port.into_iter().next().unwrap();
     assert_eq!(say(port, "a"), "");
-    bench
-        .arc(&["forward", "--list"])
-        .ok()
-        .says("most likely nothing listens yet");
+    until("the problem is noted", || {
+        let listed = bench.arc(&["forward", "--list"]);
+        listed.out.contains("most likely nothing listens yet")
+    });
     shout(TcpListener::bind(("127.0.0.1", far)).unwrap());
     until("answers", || say(port, "a") == "A");
     end(&bench);

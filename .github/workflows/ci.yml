@@ -177,7 +177,10 @@ jobs:
           mkdir ~/tools
           cp greet ~/tools/
           # The images have their own idea of the login shell.
-          echo 'PATH=$HOME/tools:$PATH' | tee -a ~/.zshrc ~/.bash_profile
+          # Some of their files have no line break at the end.
+          printf '\nPATH=$HOME/tools:$PATH\n' | tee -a ~/.zshrc ~/.bash_profile
+          dscl . -read ~ UserShell
+          tail -n 4 ~/.zshrc ~/.bash_profile
           ssh-keyscan localhost > ~/.ssh/known_hosts
           if ! ssh -v -o BatchMode=yes localhost true 2> said; then
             cat said

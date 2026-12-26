@@ -411,8 +411,10 @@ fn all_of_them_share_the_room() {
     sizes("24000");
     sizes("3000");
     sizes("1200");
-    // Not even one line for each, but the end is always there.
-    let args = ["--all", "--max-total-chars", "200", "--shell", script];
+    // Room for one or two of them only, but the end is always there.
+    let most = 100 + (bench.root.to_str().unwrap().len() + 80) * 3 / 2;
+    let most = most.to_string();
+    let args = ["--all", "--max-total-chars", &most, "--shell", script];
     let output = run(&bench, &args)
         .failed(1)
         .says("[mac] #")

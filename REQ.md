@@ -588,7 +588,7 @@ arc/
 * [x] `arc push`（目录与单个文件）与 `arc pull`。
 * [x] `arc forward`。
 * [x] `arc --help` 与 `arc skills`。
-* [ ] 按第 7 节逐条验收后发布。
+* [x] 按第 7 节逐条验收后发布。
 
 ### Phase 2 — 多节点 (v0.2.0)
 

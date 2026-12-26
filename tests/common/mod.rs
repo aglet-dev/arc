@@ -99,6 +99,44 @@ fn link(from: &Path, to: &Path) {
     }
 }
 
+/// Starts an `sshd`. Until it listens, its port is free, so that another test can
+/// take it. Then it ends, and gets another one.
+fn serve(root: &Path, far: &Path, settings: &str) -> (u16, Child) {
+    let path = |name: &str| root.join(name).to_str().unwrap().to_owned();
+    let log = || fs::read_to_string(root.join("sshd.log")).unwrap();
+    // Only root needs it.
+    let _ = fs::create_dir_all("/run/sshd");
+    for _ in 0..10 {
+        let port = free_port();
+        // The first value counts, so those of a test come first.
+        let config = format!(
+            "{}\nPort {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\n\
+             PidFile none\nUsePAM no\nStrictModes no\nPasswordAuthentication no\n\
+             KbdInteractiveAuthentication no\nMaxStartups 100\nMaxSessions 100\nSetEnv HOME={}\n",
+            settings.replace("@FAR@", far.to_str().unwrap()),
+            path("host"),
+            path("authorized"),
+            far.display(),
+        );
+        fs::write(root.join("sshd_config"), config).unwrap();
+        let mut daemon = Command::new("/usr/sbin/sshd")
+            .args(["-D", "-e", "-f", &path("sshd_config")])
+            .stdin(Stdio::null())
+            .stderr(fs::File::create(root.join("sshd.log")).unwrap())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while daemon.try_wait().unwrap().is_none() {
+            if log().contains("Server listening on") {
+                return (port, daemon);
+            }
+            assert!(start.elapsed().as_secs() < 10, "{}", log());
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    panic!("no sshd starts: {}", log());
+}
+
 impl Bench {
     /// With a node that is called `box`.
     pub fn new() -> Self {
@@ -137,31 +175,8 @@ impl Bench {
         fs::copy(root.join("user.pub"), root.join("authorized")).unwrap();
         // Only root needs it.
         let _ = fs::create_dir_all("/run/sshd");
-        let port = free_port();
-        // The first value counts, so those of a test come first.
-        let config = format!(
-            "{}\nPort {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\n\
-             PidFile none\nUsePAM no\nStrictModes no\nPasswordAuthentication no\n\
-             KbdInteractiveAuthentication no\nMaxStartups 100\nMaxSessions 100\nSetEnv HOME={}\n",
-            setup.daemon.replace("@FAR@", far.to_str().unwrap()),
-            path("host"),
-            path("authorized"),
-            far.display(),
-        );
-        fs::write(root.join("sshd_config"), config).unwrap();
-        let daemon = Command::new("/usr/sbin/sshd")
-            .args(["-D", "-e", "-f", &path("sshd_config")])
-            .stdin(Stdio::null())
-            .stderr(fs::File::create(root.join("sshd.log")).unwrap())
-            .spawn()
-            .unwrap();
+        let (port, daemon) = serve(&root, &far, setup.daemon);
         let gate = Gate::new(port);
-        let start = Instant::now();
-        while TcpStream::connect(("127.0.0.1", port)).is_err() {
-            let log = || fs::read_to_string(root.join("sshd.log")).unwrap();
-            assert!(start.elapsed().as_secs() < 10, "{}", log());
-            thread::sleep(Duration::from_millis(5));
-        }
 
         let host = fs::read_to_string(root.join("host.pub")).unwrap();
         fs::write(root.join("known"), format!("box {host}")).unwrap();

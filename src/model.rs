@@ -55,8 +55,19 @@ pub enum ErrorCode {
     Path,
     /// Files changed while they were read.
     Changed,
+    /// What is kept about jobs or pushes cannot be used, such as a record that only
+    /// a newer version can read.
+    State,
     Io,
 }
+
+/// What to do about something that only a newer version can read. The program here
+/// has installed the one on the other side, so this holds for both.
+pub const UPDATE: &str = concat!(
+    "\nthis is arc ",
+    env!("ARC_VERSION"),
+    "; update it on the machine where you call it"
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Error {
@@ -101,9 +112,14 @@ impl From<ash::model::Error> for Error {
             Code::NotFound => ErrorCode::NotFound,
             Code::Running => ErrorCode::Running,
             Code::Port => ErrorCode::Port,
+            Code::Session => ErrorCode::State,
             _ => ErrorCode::Io,
         };
-        Self::new(code, error.message)
+        let mut message = error.message;
+        if code == ErrorCode::State && message.contains("a newer version") {
+            message += UPDATE;
+        }
+        Self::new(code, message)
     }
 }
 

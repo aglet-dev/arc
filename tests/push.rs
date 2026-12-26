@@ -472,3 +472,24 @@ fn a_build_sees_what_was_pushed() {
     bench.arc(&build).ok().says("\ntwo\n");
     thread::yield_now();
 }
+
+#[test]
+fn a_list_of_a_newer_version_is_left_alone() {
+    let bench = Bench::new();
+    common::put(&bench.near, "p/a", "1");
+    let push = ["push", "p", "box:p", "--json"];
+    bench.arc(&push).ok();
+    let lists = fs::read_dir(bench.far.join(".local/state/arc/written")).unwrap();
+    let mut lists = lists.map(|entry| entry.unwrap().path());
+    let list = lists.find(|path| path.extension().is_some_and(|it| it == "json"));
+    let list = list.unwrap();
+    let newer = fs::read_to_string(&list)
+        .unwrap()
+        .replace("\"schema\":1", "\"schema\":99");
+    fs::write(&list, &newer).unwrap();
+    common::put(&bench.near, "p/a", "2");
+    let refused = bench.arc(&push).failed(125).json();
+    assert_eq!(refused["error"]["code"], "state", "{refused}");
+    assert_eq!(bench.text("p/a"), "1");
+    assert_eq!(fs::read_to_string(&list).unwrap(), newer);
+}

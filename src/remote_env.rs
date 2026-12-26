@@ -202,3 +202,15 @@ impl Environment {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variables_of_the_first_version_are_known() {
+        let known: Environment =
+            files::check_format(include_str!("../tests/formats/0.1.0/environment.json"));
+        assert_eq!(known.variables.len(), 2);
+    }
+}

@@ -160,8 +160,11 @@ impl Destination {
             );
             Error::new(ErrorCode::Running, message)
         })?;
-        // What cannot be read only makes files look like those of others.
-        let written = files::load(&list).ok().flatten().unwrap_or_default();
+        let written = match files::load_known(&list) {
+            Err(error) if error.code == ErrorCode::State => return Err(error),
+            // A damaged one only makes files look like those of others.
+            written => written.ok().flatten().unwrap_or_default(),
+        };
         Ok(Self {
             root,
             list,
@@ -453,7 +456,7 @@ impl Destination {
         // later call finds out which.
         let pending = plan.wanted.iter().map(|index| *index as usize);
         self.written.pending = pending.map(|index| plan.entries[index].clone()).collect();
-        self.written.schema = 1;
+        self.written.schema = files::FORMAT;
         self.written.dir = self.root.to_string_lossy().into_owned();
         files::save(&self.list, &self.written)?;
 
@@ -617,7 +620,7 @@ impl Destination {
         }
         files.sort_unstable_by(|a, b| a.entry.path.cmp(&b.entry.path));
         self.written = Written {
-            schema: 1,
+            schema: files::FORMAT,
             dir: self.root.to_string_lossy().into_owned(),
             source: source.or(self.written.source.take()),
             files,
@@ -839,4 +842,23 @@ pub fn incoming(from: &mut Receiver) -> io::Result<impl Read> {
     };
     // It must not look for more after the end.
     Ok(zstd::Decoder::new(frames)?.single_frame())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_push_of_the_first_version_is_known() {
+        let written: Written =
+            files::check_format(include_str!("../tests/formats/0.1.0/written.json"));
+        assert_eq!((written.files.len(), written.pending.len()), (3, 1));
+        // An older version cannot read another kind of file. If the compiler wants
+        // one here, that needs a higher number of the format.
+        for mine in &written.files {
+            match mine.entry.what {
+                What::File { .. } | What::Link { .. } => {}
+            }
+        }
+    }
 }

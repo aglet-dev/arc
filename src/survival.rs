@@ -147,3 +147,14 @@ pub fn look(process: &str) -> Result<Looked, Error> {
         user,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_first_version_has_found_out_is_known() {
+        let known: Known = files::check_format(include_str!("../tests/formats/0.1.0/machine.json"));
+        assert!(known.needs_scope);
+    }
+}

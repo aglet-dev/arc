@@ -1,4 +1,20 @@
 //! Files and folders that belong to `arc` itself, on both sides.
+//!
+//! Different versions of `arc` can use them at the same time: each client installs
+//! its own version on a node, and jobs and forwards of another one go on. So this
+//! holds for what they share there, that is `requests/`, `names.json`, `written/`,
+//! `forwards/`, `machine.json` and `environment.json`, with the locks beside them:
+//!
+//! - A field keeps its name, its type and its meaning, and one that was always
+//!   there stays.
+//! - A new field may be missing. A version that does not know it leaves it out when
+//!   it writes, and must still do nothing wrong.
+//! - Whatever else changes needs a higher [`FORMAT`], in those files only that have
+//!   it. An older version says that it cannot read them, and leaves them alone.
+//! - Those without such a number can only get new fields.
+//!
+//! `tests/formats` has files of older versions, which every later one has to read.
+//! The records of `ash`, in `jobs/`, follow the same rules.
 
 use std::ffi::CStr;
 use std::fs::{self, File, OpenOptions};
@@ -13,7 +29,10 @@ use std::{env, ptr};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::model::{Error, ErrorCode};
+use crate::model::{Error, ErrorCode, UPDATE};
+
+/// The highest that this version can read, in the field `schema`.
+pub const FORMAT: u32 = 1;
 
 /// Below the home directory, one for each build.
 pub const RUNNERS: &str = ".local/share/arc";
@@ -172,6 +191,25 @@ pub fn load<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Error> {
     Ok(Some(value))
 }
 
+/// The same for a file that has a number of its format.
+pub fn load_known<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Error> {
+    #[derive(serde::Deserialize)]
+    struct Part {
+        schema: u32,
+    }
+    // Before anything else of it, which may have another form.
+    if let Ok(Some(part)) = load::<Part>(path)
+        && part.schema > FORMAT
+    {
+        let message = format!(
+            "only a newer version of arc can read {}{UPDATE}",
+            path.display()
+        );
+        return Err(Error::new(ErrorCode::State, message));
+    }
+    load(path)
+}
+
 /// Holds a lock until it is dropped. `None` if another process has it and
 /// `waits` is false.
 pub fn lock(path: &Path, waits: bool) -> Result<Option<File>, Error> {
@@ -268,6 +306,17 @@ pub fn missing_directory(path: &Path, given: &str) -> Error {
     Error::new(ErrorCode::Directory, problem)
 }
 
+/// What an older version has left, from `tests/formats`. It has to be understood,
+/// and that version has to find it all again in what is written from it.
+#[cfg(test)]
+#[track_caller]
+pub fn check_format<T: Serialize + DeserializeOwned>(old: &str) -> T {
+    let read: T = serde_json::from_str(old).unwrap();
+    let value: serde_json::Value = serde_json::from_str(old).unwrap();
+    assert_eq!(serde_json::to_value(&read).unwrap(), value);
+    read
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,6 +346,31 @@ mod tests {
         assert_eq!(of("a"), all);
         assert_eq!(of("b"), all.join("machines/b"));
         fs::remove_dir_all(&all).unwrap();
+    }
+
+    #[test]
+    fn what_is_newer_is_not_guessed() {
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct Known {
+            name: String,
+        }
+        let file = env::temp_dir().join(format!("arc-files-{}", unique()));
+        let of = |text: &str| {
+            fs::write(&file, text).unwrap();
+            load_known::<Known>(&file)
+        };
+        let name = "a".to_owned();
+        // A new field is no other format.
+        let known = of(r#"{"schema":1,"name":"a","more":[1]}"#).unwrap();
+        assert_eq!(known, Some(Known { name }));
+        for text in [r#"{"schema":2,"name":"a"}"#, r#"{"schema":2,"name":{}}"#] {
+            let error = of(text).unwrap_err();
+            assert_eq!(error.code, ErrorCode::State);
+            assert!(error.message.contains("newer version"), "{error}");
+        }
+        assert_eq!(of("{").unwrap_err().code, ErrorCode::Io);
+        fs::remove_file(&file).unwrap();
+        assert_eq!(load_known::<Known>(&file).unwrap(), None);
     }
 
     #[test]

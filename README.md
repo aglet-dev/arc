@@ -86,7 +86,8 @@ administrator can do.
 If both machines have the same system, it installs a copy of itself, and otherwise the program of
 the release, after a check of its SHA-256 sum. `--runner-binary PATH` takes another file. A newer
 `arc` installs itself there at its first call. Older versions stay for as long as a job of them
-runs, and 7 days longer.
+runs, and 7 days longer. Two versions can use a machine at the same time. If one meets something that
+only a newer one can read, it says so and leaves it alone.
 
 Whatever `ssh` can reach is a node: a machine in the same network or in one of Tailscale, one
 behind a jump host, or one behind a NAT with a program such as

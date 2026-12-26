@@ -46,7 +46,7 @@ pub struct Entry {
 /// A run with what `arc` knows of it.
 pub struct Known {
     pub run: Run,
-    /// `None` if the entry is damaged.
+    /// `None` if the entry is damaged, or if only a newer version can read it.
     pub entry: Option<Entry>,
 }
 
@@ -111,7 +111,7 @@ impl Jobs {
         if request.is_empty() || !request.chars().all(is_valid) {
             return Err(Error::usage("this is no ID of a request"));
         }
-        files::load(&self.entry_file(request))
+        files::load_known(&self.entry_file(request))
     }
 
     /// Every name with the request that has used it last.
@@ -128,17 +128,20 @@ impl Jobs {
     }
 
     /// Every run, the latest first.
-    fn all(&self) -> impl Iterator<Item = Known> {
-        let runs = self.host.runs().into_iter();
-        runs.map(|run| self.known(run))
+    fn all(&self) -> Result<Vec<Known>, Error> {
+        let runs = self.host.runs()?.into_iter();
+        Ok(runs.map(|run| self.known(run)).collect())
     }
 
     /// The run that a request has started, looking for it if nobody has written
-    /// its number down.
-    fn run_of(&self, entry: &Entry) -> Option<u64> {
+    /// its number down. An error does not mean that there is none.
+    fn run_of(&self, entry: &Entry) -> Result<Option<u64>, Error> {
+        if entry.run.is_some() {
+            return Ok(entry.run);
+        }
         let is_it = |run: &Run| run.tag.as_ref() == Some(&entry.request);
-        let find = || self.host.runs().into_iter().find(is_it);
-        entry.run.or_else(|| find().map(|run| run.number))
+        let run = self.host.runs()?.into_iter().find(is_it);
+        Ok(run.map(|run| run.number))
     }
 
     fn find(&self, job: &Job) -> Result<Known, Error> {
@@ -149,15 +152,15 @@ impl Jobs {
             Job::Name(name) => {
                 let request = self.names()?.remove(name);
                 let entry = request.and_then(|request| self.entry(&request).transpose());
-                let entry = entry.transpose()?;
-                match entry.and_then(|entry| self.run_of(&entry)) {
+                let run = entry.transpose()?.map(|entry| self.run_of(&entry));
+                match run.transpose()?.flatten() {
                     Some(number) => number,
                     None => return missing(format!("{node} has no job '{name}'")),
                 }
             }
             Job::Request(request) => {
-                let entry = self.entry(request)?;
-                match entry.and_then(|entry| self.run_of(&entry)) {
+                let run = self.entry(request)?.map(|entry| self.run_of(&entry));
+                match run.transpose()?.flatten() {
                     Some(number) => number,
                     None => {
                         return missing(format!(
@@ -167,8 +170,12 @@ impl Jobs {
                 }
             }
         };
-        let run = self.host.run(number).map_err(|_| {
-            let latest = self.host.runs().first().map(|run| run.number);
+        let run = self.host.run(number).map_err(|error| {
+            if error.code != ash::embed::ErrorCode::NotFound {
+                return Error::from(error);
+            }
+            let runs = self.host.runs().unwrap_or_default();
+            let latest = runs.first().map(|run| run.number);
             let latest = latest.map_or("there is none yet".to_owned(), |latest| {
                 format!("the latest is #{latest}")
             });
@@ -232,7 +239,7 @@ impl Jobs {
         checkpoint("before");
         // First of all, so that whoever comes later knows that it has begun.
         let mut entry = Entry {
-            schema: 1,
+            schema: files::FORMAT,
             request: wanted.request.clone(),
             caller: self.context.caller.clone(),
             name: wanted.name.clone(),
@@ -269,7 +276,7 @@ impl Jobs {
     fn started_before(&self, entry: &Entry) -> Result<u64, Error> {
         let start = Instant::now();
         loop {
-            if let Some(run) = self.run_of(entry) {
+            if let Some(run) = self.run_of(entry)? {
                 return Ok(run);
             }
             // Its supervisor may be about to begin, so to start another one could
@@ -284,8 +291,11 @@ impl Jobs {
     }
 
     fn check_name(&self, name: &str) -> Result<(), Error> {
-        let Ok(known) = self.find(&Job::Name(name.to_owned())) else {
-            return Ok(());
+        let known = match self.find(&Job::Name(name.to_owned())) {
+            Ok(known) => known,
+            Err(error) if error.code == ErrorCode::NotFound => return Ok(()),
+            // It may well run.
+            Err(error) => return Err(error),
         };
         if !known.run.is_running() {
             return Ok(());
@@ -508,7 +518,7 @@ impl Jobs {
         let known: Vec<Known> = match wanted.jobs.is_empty() {
             true => {
                 let is_own = |known: &Known| known.run.is_running() && known.is_of(caller);
-                self.all().filter(is_own).collect()
+                self.all()?.into_iter().filter(is_own).collect()
             }
             false => {
                 let known = wanted.jobs.iter().map(|job| self.find(job));
@@ -580,7 +590,7 @@ impl Jobs {
         }
         let caller = &self.context.caller;
         let has_all = wanted.has_all_sessions;
-        let known: Vec<Known> = self.all().collect();
+        let known = self.all()?;
         let (running, ended): (Vec<&Known>, Vec<&Known>) =
             known.iter().partition(|known| known.run.is_running());
         let is_shown = |known: &&&Known| has_all || known.is_of(caller);
@@ -681,11 +691,13 @@ impl Jobs {
         })
     }
 
-    /// The names of jobs that run somewhere below a directory.
+    /// The names of jobs that run somewhere below a directory, as far as this version
+    /// can tell. It only makes a note.
     pub fn running_in(&self, dir: &Path) -> Vec<String> {
         let is_there =
             |known: &Known| known.run.is_running() && Path::new(&known.run.dir).starts_with(dir);
-        self.all()
+        let all = self.all().unwrap_or_default();
+        all.into_iter()
             .filter(is_there)
             .map(|known| known.title())
             .collect()
@@ -693,12 +705,31 @@ impl Jobs {
 
     // ----- What nobody needs any more -----
 
-    /// Whether a build has jobs that it looks after.
+    /// Whether a build has jobs that it looks after, or may have some.
     pub fn uses(&self, version: &str) -> bool {
         let is_it = |known: Known| {
             known.run.is_running() && known.entry.is_none_or(|entry| entry.version == version)
         };
-        self.all().any(is_it)
+        self.all().map_or(true, |all| all.into_iter().any(is_it))
+    }
+
+    /// Whether nobody needs the entry of a request any more. What only a newer
+    /// version can read, that one has to delete.
+    fn is_over(&self, path: &Path) -> bool {
+        let entry = match files::load_known::<Entry>(path) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return false,
+            Err(error) => return error.code != ErrorCode::State,
+        };
+        let run = match self.run_of(&entry) {
+            Ok(Some(run)) => self.host.run(run),
+            Ok(None) => return true,
+            Err(_) => return false,
+        };
+        match run {
+            Ok(run) => !run.is_running(),
+            Err(error) => error.code == ash::embed::ErrorCode::NotFound,
+        }
     }
 
     fn sweep_if_due(&self) {
@@ -713,9 +744,7 @@ impl Jobs {
             if files::age(&path).is_none_or(|age| age < KEPT) {
                 continue;
             }
-            let known: Option<Entry> = files::load(&path).ok().flatten();
-            let run = known.and_then(|entry| self.host.run(self.run_of(&entry)?).ok());
-            if !run.is_some_and(|run| run.is_running()) {
+            if self.is_over(&path) {
                 let _ = fs::remove_file(&path);
             }
         }
@@ -777,5 +806,30 @@ fn end(run: &Run) -> String {
             let name = serde_json::to_value(status).expect("it is a word");
             name.as_str().unwrap_or_default().replace('_', "-")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_of_the_first_version_are_known() {
+        use crate::files::check_format;
+
+        let run: Entry = check_format(include_str!("../tests/formats/0.1.0/request-run.json"));
+        assert_eq!((run.name, run.run), (None, Some(1)));
+        let service: Entry =
+            check_format(include_str!("../tests/formats/0.1.0/request-service.json"));
+        assert_eq!(
+            (service.name.as_deref(), service.run),
+            (Some("srv"), Some(2))
+        );
+        let unknown: Entry =
+            check_format(include_str!("../tests/formats/0.1.0/request-unknown.json"));
+        assert_eq!(unknown.run, None);
+        let names: BTreeMap<String, String> =
+            check_format(include_str!("../tests/formats/0.1.0/names.json"));
+        assert_eq!(names["srv"], service.request);
     }
 }

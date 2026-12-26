@@ -87,6 +87,8 @@ impl Route {
 /// A forward, as its process keeps it on the disk.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Forward {
+    #[serde(default)]
+    schema: u32,
     /// The port here, which no other forward has.
     pub port: u16,
     pub addresses: Vec<SocketAddr>,
@@ -158,7 +160,7 @@ pub fn list() -> Result<Vec<Forward>, Error> {
             let _ = std::fs::remove_file(&path);
             continue;
         }
-        found.extend(files::load::<Forward>(&path)?);
+        found.extend(files::load_known::<Forward>(&path)?);
     }
     found.sort_by_key(|forward| forward.port);
     Ok(found)
@@ -276,6 +278,7 @@ fn hold(wanted: &Wanted) -> Result<Held, Error> {
     let addresses = listeners.iter().map(TcpListener::local_addr);
     let addresses: io::Result<Vec<SocketAddr>> = addresses.collect();
     let forward = Forward {
+        schema: files::FORMAT,
         port,
         addresses: addresses.map_err(|error| Error::io(error.to_string()))?,
         node: wanted.node.clone(),
@@ -492,5 +495,12 @@ mod tests {
                 .unwrap_err()
                 .contains("LOCAL:HOST:PORT")
         );
+    }
+
+    #[test]
+    fn a_forward_of_the_first_version_is_known() {
+        let forward: Forward =
+            files::check_format(include_str!("../tests/formats/0.1.0/forward.json"));
+        assert_eq!(forward.port, 42683);
     }
 }

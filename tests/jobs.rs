@@ -231,3 +231,64 @@ fn a_service_is_waited_for_until_it_is_ready() {
     start(&["box:c", "--wait-pattern", "(", "--", "true"]).failed(125);
     bench.arc(&["stop", "box", "--all"]).ok();
 }
+
+/// Gives a file the number of a format that this version does not know.
+fn make_newer(path: &std::path::Path) {
+    let text = fs::read_to_string(path).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    json["schema"] = 99.into();
+    fs::write(path, json.to_string()).unwrap();
+}
+
+/// What a newer version has written is neither guessed at, nor left out, nor
+/// deleted.
+#[test]
+fn a_newer_version_is_left_alone() {
+    let bench = Bench::new();
+    let state = bench.far.join(".local/state/arc");
+    let refused = |args: &[&str]| {
+        let output = bench
+            .arc(args)
+            .failed(125)
+            .says("only a newer version of arc");
+        output.says("update it on the machine")
+    };
+    // A request that is known, but not how.
+    let service = ["start", "box:srv", "--", "sleep", "60"];
+    bench.arc(&service).ok();
+    let entries = fs::read_dir(state.join("requests")).unwrap();
+    let entry = entries.map(|entry| entry.unwrap().path()).next().unwrap();
+    let request = entry.file_stem().unwrap().to_str().unwrap().to_owned();
+    let before = fs::read(&entry).unwrap();
+    make_newer(&entry);
+    refused(&["wait", "box", "--request", &request]);
+    refused(&["log", "box:srv"]);
+    // It may run, so there must not be a second one.
+    refused(&service).says("nothing was run");
+    // Its number is still enough, though not to know whose it is.
+    bench.arc(&["log", "box#1"]).ok();
+    bench
+        .arc(&["stop", "box#1"])
+        .failed(125)
+        .says("unknown session");
+    let old = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+    for path in [&entry, &state.join("swept")] {
+        fs::File::open(path).unwrap().set_modified(old).unwrap();
+    }
+    bench.arc(&["status"]).ok();
+    assert!(entry.exists());
+
+    // A run that `ash` has written.
+    fs::write(&entry, before).unwrap();
+    bench.arc(&["stop", "box:srv"]).ok();
+    make_newer(&state.join("jobs/main/runs/1.json"));
+    refused(&["log", "box#1"]);
+    refused(&["wait", "box:srv"]);
+    refused(&["status", "box"]);
+    refused(&["node", "rm", "box"]);
+    // Others go on.
+    bench
+        .arc(&["run", "-n", "box", "--", "echo", "hi"])
+        .ok()
+        .says("hi");
+}

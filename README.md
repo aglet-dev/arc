@@ -32,8 +32,8 @@ $ arc pull linux:api/target/release/app ./app
 - **Several agents can share a machine.** Each job belongs to a session, and no agent ends the
   jobs of another one by accident.
 
-**Status: in development.** There is no release yet. [REQ.md](REQ.md) (in Chinese) has the whole
-plan.
+**Status: early release.** One machine for each command works. Several at once are planned, and
+options and output may still change before 1.0. [REQ.md](REQ.md) (in Chinese) has the whole plan.
 
 It runs on macOS on Apple silicon and on Linux (x86_64 and aarch64), on both sides. It is the
 fourth tool of [aglet.dev](https://aglet.dev), after [ard](https://github.com/aglet-dev/ard)
@@ -46,18 +46,41 @@ fourth tool of [aglet.dev](https://aglet.dev), after [ard](https://github.com/ag
 maintained, and both programs have the same name but mean other things by it. This `arc` neither
 reads nor changes the settings of the old one.
 
-Download the archive for your system from the
-[releases](https://github.com/aglet-dev/arc/releases), unpack it and put the program `arc` on your
-`PATH`. The one for macOS is not signed or notarized. After a download with a browser, macOS
-refuses to open it until you remove the mark: `xattr -d com.apple.quarantine arc`.
+On a Mac with Apple silicon:
+
+```sh
+version=0.1.0
+target=aarch64-apple-darwin
+url=https://github.com/aglet-dev/arc/releases/download/v$version
+curl -fLO "$url/arc-$version-$target.tar.gz"
+curl -fLO "$url/SHA256SUMS"
+grep "$target.tar.gz" SHA256SUMS | shasum -a 256 -c -
+tar -xzf "arc-$version-$target.tar.gz"
+mkdir -p ~/.local/bin
+mv "arc-$version-$target/arc" ~/.local/bin/arc
+```
+
+On Linux, `target` is `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`, and `sha256sum`
+takes the place of `shasum -a 256`. These programs need no library of the system. Only your own
+machine needs this: `arc node add` installs `arc` on the others.
+
+`~/.local/bin` has to be on `PATH`. If `arc --version` is not found, add
+`export PATH="$HOME/.local/bin:$PATH"` to the startup file of your shell.
+
+The program for macOS is not signed or notarized. A file fetched with `curl` as above runs. If you
+used a browser, macOS refuses to open it until you remove the mark, after a look at the sum:
+`xattr -d com.apple.quarantine ~/.local/bin/arc`.
 
 Or build it, which takes [Rust](https://rustup.rs) and a C compiler:
 
 ```sh
-git clone --recurse-submodules https://github.com/aglet-dev/arc
+git clone --recurse-submodules --branch v0.1.0 https://github.com/aglet-dev/arc
 cd arc
 cargo build --release --bin arc
 ```
+
+A program built like this is no release. For a node of another system, it needs
+`--runner-binary`, as there is nothing that it could download.
 
 The program is `target/release/arc`. It needs `ssh`, and nothing else.
 

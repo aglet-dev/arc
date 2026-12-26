@@ -1,5 +1,6 @@
 mod common;
 
+use std::fs;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -210,7 +211,7 @@ fn a_killed_runner_starts_nothing_twice() {
 fn a_service_whose_start_nobody_has_confirmed_is_no_success() {
     let bench = Bench::new();
     // The first command reads these variables before it starts.
-    let slow = "sleep 1.5\n";
+    let slow = "echo >> ~/read; sleep 3\n";
     for file in [".profile", ".zprofile"] {
         bench.put(file, slow);
     }
@@ -221,7 +222,8 @@ fn a_service_whose_start_nobody_has_confirmed_is_no_success() {
         command.spawn().unwrap()
     };
     let children = [start(&[]), start(&["--json"])];
-    thread::sleep(Duration::from_millis(700));
+    let has_read = || fs::read(bench.far.join("read")).is_ok_and(|marks| marks.len() >= 2);
+    until("both are about to start", has_read);
     bench.gate.close();
     let [text, json] = children.map(end);
     text.failed(75)

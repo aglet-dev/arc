@@ -315,14 +315,20 @@ fn list_plain(root: &Path, found: &mut BTreeSet<PathBuf>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Every file below a directory, whatever its name is.
+/// Every file below a directory, whatever its name is. A folder within it may be
+/// deleted in the meantime.
 pub fn list_all(root: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut found = Vec::new();
     let mut folders = vec![PathBuf::new()];
     while let Some(folder) = folders.pop() {
         let dir = root.join(&folder);
+        let is_root = folder.as_os_str().is_empty();
         let failed = |error: io::Error| files::cannot_use(&dir, &error);
-        for entry in fs::read_dir(&dir).map_err(failed)? {
+        let entries = match fs::read_dir(&dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !is_root => continue,
+            entries => entries.map_err(failed)?,
+        };
+        for entry in entries {
             let entry = entry.map_err(failed)?;
             let path = folder.join(entry.file_name());
             match entry.file_type().map_err(failed)?.is_dir() {

@@ -153,7 +153,8 @@ fn project() -> Bench {
     let nodes = bench.near.join(".config/arc/nodes.toml");
     let own = fs::read_to_string(&nodes).unwrap();
     let as_node = |name: &str| own.replace("nodes.box", &format!("nodes.{name}"));
-    fs::write(&nodes, as_node("linux") + &as_node("gpu")).unwrap();
+    let tags = "tags = [\"gpu\", \"lab\"]\n";
+    fs::write(&nodes, as_node("linux") + &as_node("gpu") + tags).unwrap();
 
     let many = "for i in $(seq 300); do echo line $i; done";
     let near = |name: &str, text: &str| common::put(&bench.near, name, text);

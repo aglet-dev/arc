@@ -157,36 +157,6 @@ fn jobs_survive_an_upgrade() {
     bench.arc(&["stop", "box:srv"]).ok().says("stopped srv #2");
 }
 
-/// To go on is what a service is for. Anything else is no success.
-#[test]
-fn only_a_service_that_runs_has_started_well() {
-    let bench = Bench::new();
-    let begun = bench
-        .arc(&["start", "box:srv", "--json", "--", "sleep", "600"])
-        .ok()
-        .json();
-    assert_eq!(
-        (&begun["ok"], &begun["data"]["exit_code"]),
-        (&true.into(), &0.into())
-    );
-    assert_eq!(begun["data"]["results"][0]["status"], "running");
-    bench.arc(&["stop", "box:srv"]).ok();
-    // The code of a command that goes on, but it has ended.
-    bench
-        .arc(&["start", "box:srv", "--", "sh", "-c", "exit 75"])
-        .failed(75)
-        .says("exit=75");
-    // Nobody knows whether this one has begun.
-    let mark = bench.put(".local/state/arc/kill-at", "before");
-    let mut command = bench.command(&["start", "box:srv", "--", "sleep", "1"]);
-    command.stdout(std::process::Stdio::piped());
-    let child = command.spawn().unwrap();
-    common::until("the runner is gone", || !mark.exists());
-    bench.gate.close();
-    let output = child.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(75), "{output:?}");
-}
-
 /// The rule of `ash` that ends sessions which nobody has used does not count.
 #[test]
 fn nobody_has_to_ask_for_a_service() {

@@ -153,8 +153,8 @@ pub struct NodesArgs {
     #[arg(short = 'n', long = "node", value_name = "NODE", value_parser = parse_node)]
     pub node: Vec<String>,
 
-    /// Run on every node that has this tag. Can be repeated, for those that have all
-    /// of them
+    /// Run on every node with this tag. Can be repeated, for those that have all of
+    /// them
     #[arg(long, value_name = "TAG", value_parser = parse_tag, conflicts_with = "node")]
     pub tag: Vec<String>,
 
@@ -166,13 +166,11 @@ pub struct NodesArgs {
     #[arg(short = 'j', value_name = "N", value_parser = parse_limit)]
     pub at_once: Option<NonZeroUsize>,
 
-    /// Once the command has failed on one node, end it on the others, and do not
-    /// start it on the rest
+    /// After a failure on one node, end the command on the others
     #[arg(long)]
     pub fail_fast: bool,
 
-    /// Let nodes that do not answer have no influence on the exit code, unless none
-    /// does. They are listed all the same
+    /// Nodes that do not answer do not change the exit code, unless none does
     #[arg(long)]
     pub skip_offline: bool,
 }

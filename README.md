@@ -29,6 +29,8 @@ $ arc pull linux:api/target/release/app ./app
   travels by accident, and it does not overwrite what somebody has changed on the other side.
 - **Nothing to set up there.** `arc` installs itself in the home directory, without root. No
   service stays there, and no port is opened.
+- **Several machines at once.** Each has its own part of the output, and one that does not answer is
+  never taken for a success.
 - **Several agents can share a machine.** Each job belongs to a session, and no agent ends the
   jobs of another one by accident.
 
@@ -115,12 +117,17 @@ the standard input.
 
 | Option | Meaning |
 | :-- | :-- |
-| `-n NODE` | The machine, which always has to be named |
+| `-n NODE` | The machine, which always has to be named. Can be repeated |
+| `--tag TAG`, `--all` | Every machine that has the tag, or all of them |
+| `-j N` | So many machines at the same time, 4 by default |
+| `--skip-offline` | Machines that do not answer do not change the exit code |
+| `--fail-fast` | After a failure, end the command on the other machines |
 | `-C DIR` | A directory there. A relative path counts from the workdir of the node |
 | `--env-file PATH` | Read variables from this file of the node. Their values are shown as `***` |
 | `--detach-after DURATION` | Time until `arc` returns, 15 seconds by default. The command goes on |
 | `--timeout DURATION` | Time until a command is ended, 30 minutes by default, `0` for none |
-| `--max-chars N` | Characters shown, 8000 by default |
+| `--max-chars N` | Characters shown of one machine, 8000 by default |
+| `--max-total-chars N` | Characters shown of all together, 24000 by default |
 | `--raw` | Print the output as it came |
 | `--json` | One JSON object |
 
@@ -129,9 +136,37 @@ the standard input.
 | That of the command | |
 | 75 | The command still runs, or the connection is lost and nobody knows yet |
 | 124 | The time limit |
-| 125 | `arc` itself: a mistake in the call, or a machine that does not answer. Nothing was run |
+| 125 | `arc` itself: a mistake in the call, or a machine that does not answer. Nothing was run there |
 | 126, 127 | The program cannot be executed, or was not found |
 | 128 + N | Ended by signal N |
+
+## Several machines
+
+```sh
+arc run -n linux -n gpu -C api -- cargo test
+arc run --tag gpu -- uname -a                 # a tag of `arc node add`, or linux, macos, x86_64 ...
+arc run --all --skip-offline -- uptime
+```
+
+```text
+[linux] #12 /home/build/api exit=0 (3.2s)
+...
+
+[gpu] unreachable: connection timed out
+
+[arc] 2 nodes: 1 ok, 1 unreachable (gpu)
+      Retry: `arc run -n gpu -C api -- cargo test`
+```
+
+The output is never mixed, and the last lines name every machine on which something is not as it
+should be. A name or a tag that is unknown runs nothing at all. A machine that does not answer does not
+stop the others, but the exit code is then 125, unless `--skip-offline` is given. In all, it is that
+of the first failure, or else 125 if nothing was run somewhere, or else 75 if a command still runs, and
+0 only if all have succeeded.
+
+With `--fail-fast`, a failure ends the command on the others. `arc` on this side sees to that, so it no
+longer works once `arc` has returned. With `-j 1` and enough time in `--detach-after`, one machine
+follows the other, and none after a failure.
 
 ## Jobs
 

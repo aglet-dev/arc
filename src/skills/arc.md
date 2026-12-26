@@ -1,6 +1,6 @@
 ---
 name: arc
-description: Runs commands on other machines through ssh with the arc command, moves files there and back, and keeps long jobs running when the connection fails. Use it instead of ssh HOST COMMAND, scp, rsync or ssh -L whenever you build, test, run or look at something on a remote machine, start a server or a long experiment there, or bring a result back.
+description: Runs commands on one or several other machines through ssh with the arc command, moves files there and back, and keeps long jobs running when the connection fails. Use it instead of ssh HOST COMMAND, scp, rsync or ssh -L whenever you build, test, run or look at something on a remote machine, start a server or a long experiment there, or bring a result back.
 ---
 
 # arc
@@ -28,6 +28,7 @@ The exit code of `arc` is that of the command.
 ```sh
 arc run -n linux -C api -- cargo test      # run a command there
 arc run -n linux --script ./fix.sh         # run a script of this machine there
+arc run -n linux -n gpu -- cargo test      # on two nodes at once, or on every one with --all
 arc start linux:api-srv --wait-port 3000 -- npm start    # a server, without a time limit
 arc wait linux#12                          # the result of a command that goes on
 arc log linux#12:22-240                    # lines 22 to 240 of what job 12 has printed
@@ -46,6 +47,8 @@ arc node doctor linux                      # what is wrong with it
 ## How to work with it
 
 - Always name the node with `-n`, also if there is only one.
+- With several nodes, read the last lines first: they name every node that has failed, did not answer or
+  still runs, with the command to go on. The exit code is 0 only if all is well on each.
 - **Paths after `-C` and `NODE:` are those of the node.** A relative one counts from the workdir of
   the node, which is its home directory unless `arc node add` was told otherwise. Put a path with `~`
   into quotes, or your own shell puts your home directory there.
@@ -65,7 +68,7 @@ arc node doctor linux                      # what is wrong with it
   of the node.
 
 Exit codes: that of the command; 75 it still runs, or the connection is lost and nobody knows yet;
-124 the time limit; 125 `arc` itself, such as a node that does not answer; 126 not executable; 127 not
+124 the time limit; 125 `arc` itself, or a node that does not answer; 126 not executable; 127 not
 found; 128 + N ended by signal N.
 
 ## Options of every command

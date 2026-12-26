@@ -167,6 +167,17 @@ pub fn expand(given: &Path, home: &Path, base: &Path) -> PathBuf {
     }
 }
 
+/// This program, to start it again. It may have been replaced since then, which
+/// Linux adds to its name.
+pub fn program() -> io::Result<PathBuf> {
+    let path = env::current_exe()?;
+    let name = path.as_os_str().as_bytes();
+    Ok(match name.strip_suffix(b" (deleted)") {
+        Some(name) => std::ffi::OsStr::from_bytes(name).into(),
+        None => path,
+    })
+}
+
 /// What the system knows about the user of this process.
 pub struct Account {
     pub name: String,

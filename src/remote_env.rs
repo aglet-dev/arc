@@ -136,7 +136,7 @@ fn own() -> Variables {
 fn ask(shell: &Path, options: &[&str], until: Instant) -> io::Result<Variables> {
     let file = files::state().map_err(io::Error::other)?;
     let file = file.join(format!("environment-{}", files::unique()));
-    let program = env::current_exe()?;
+    let program = files::program()?;
     let line = [program.as_os_str(), OsStr::new(COMMAND), file.as_os_str()];
     let mut command = Command::new(shell);
     command

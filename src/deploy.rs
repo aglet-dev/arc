@@ -167,7 +167,11 @@ pub fn install_self(sum: Option<&str>) -> Result<(), String> {
         return Err("the file has not arrived as it was sent".to_owned());
     }
     let folder = path.parent().ok_or("it is in no folder")?;
-    fs::rename(&path, folder.join("arc")).map_err(|error| error.to_string())?;
+    let runner = folder.join("arc");
+    // Another call may have been faster, and may run it already.
+    if fs::read(&runner).ok().as_ref() != Some(&content) {
+        fs::rename(&path, &runner).map_err(|error| error.to_string())?;
+    }
     touch(folder);
     println!("{INSTALLED}");
     Ok(())
@@ -180,7 +184,7 @@ fn program(platform: Platform, given: Option<&Path>) -> Result<Vec<u8>, Error> {
         let program = fs::read(given);
         return program.map_err(|error| files::cannot_use(given, &error));
     }
-    if Platform::own() == Some(platform) {
+    if Platform::own() == Some(platform) && test_releases().is_none() {
         // The file itself may have been replaced since this has started.
         let own = match cfg!(target_os = "linux") {
             true => PathBuf::from("/proc/self/exe"),
@@ -191,11 +195,10 @@ fn program(platform: Platform, given: Option<&Path>) -> Result<Vec<u8>, Error> {
     download(platform)
 }
 
-/// Where releases are. Only a build for tests looks elsewhere.
-fn releases() -> String {
+/// Where a build for tests looks for releases, also of its own system.
+fn test_releases() -> Option<String> {
     let given = std::env::var("ARC_TEST_RELEASES").ok();
-    let given = given.filter(|_| cfg!(debug_assertions));
-    given.unwrap_or_else(|| RELEASES.to_owned())
+    given.filter(|_| cfg!(debug_assertions))
 }
 
 /// The program from the release of the same version, if it has the right sum.
@@ -207,7 +210,7 @@ fn download(platform: Platform) -> Result<Vec<u8>, Error> {
         );
         Error::new(ErrorCode::Deploy, message)
     };
-    if VERSION.contains("-dev.") && !cfg!(debug_assertions) {
+    if VERSION.contains("-dev.") && test_releases().is_none() {
         return Err(failed(format!(
             "this arc is no release ({VERSION}), so there is none to download for the node"
         )));
@@ -222,11 +225,13 @@ fn download(platform: Platform) -> Result<Vec<u8>, Error> {
 fn download_into(folder: &Path, target: &str) -> Result<Vec<u8>, String> {
     let name = format!("arc-{VERSION}-{target}");
     let archive = format!("{name}.tar.gz");
+    let given = test_releases();
+    let releases = given.as_deref().unwrap_or(RELEASES);
     for file in ["SHA256SUMS", &archive] {
-        let url = format!("{}/v{VERSION}/{file}", releases());
+        let url = format!("{releases}/v{VERSION}/{file}");
         let mut curl = Command::new("curl");
         curl.args(["-fsSL", "--retry", "2", "--connect-timeout", "10"]);
-        if !cfg!(debug_assertions) {
+        if given.is_none() {
             curl.args(["--proto", "=https"]);
         }
         run(curl.arg("-o").arg(folder.join(file)).arg(&url))

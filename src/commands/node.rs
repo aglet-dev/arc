@@ -1,4 +1,4 @@
-//! `arc node add`, `rm`, `ls` and `refresh`
+//! `arc node add`, `rm`, `ls`, `refresh` and `doctor`
 
 use std::path::Path;
 use std::thread;
@@ -28,6 +28,7 @@ pub fn node(context: &Context, command: NodeCommand) -> Result<Response, Error> 
         NodeCommand::Rm(args) => rm(context, args),
         NodeCommand::Ls => ls(context),
         NodeCommand::Refresh(args) => refresh(context, args),
+        NodeCommand::Doctor { name } => doctor(context, &name),
     }
 }
 
@@ -214,6 +215,143 @@ fn check_survival(ssh: &Ssh) -> Result<(), Error> {
     }
 }
 
+// ----- arc node doctor -----
+
+#[derive(Serialize)]
+struct Check {
+    name: &'static str,
+    /// `null` if it was left out because of the one before.
+    ok: Option<bool>,
+    detail: String,
+}
+
+/// The same checks as for a new node, but it goes on where that is possible.
+struct Doctor {
+    checks: Vec<Check>,
+}
+
+impl Doctor {
+    /// Takes note of the result. What is left of it serves the next check.
+    fn note<T>(
+        &mut self,
+        name: &'static str,
+        result: Result<T, Error>,
+        detail: impl FnOnce(&T) -> String,
+    ) -> Option<T> {
+        let (value, ok, detail) = match result {
+            Ok(value) => {
+                let detail = detail(&value);
+                (Some(value), true, detail)
+            }
+            Err(error) => (None, false, error.message),
+        };
+        self.checks.push(Check {
+            name,
+            ok: Some(ok),
+            detail: printable(&detail),
+        });
+        value
+    }
+
+    /// Stops at the first one that the others need.
+    fn examine(&mut self, context: &Context, name: &str, node: &Node) -> Option<()> {
+        let ssh = self.note("ssh", node.ssh().and_then(|ssh| {
+            let platform = deploy::detect(&ssh)?;
+            Ok((ssh, platform))
+        }), |_| format!("logs in as {} without a question", node.ssh));
+        let (ssh, platform) = ssh?;
+        let is_known = match platform == node.platform {
+            true => Ok(platform),
+            false => Err(Error::new(
+                ErrorCode::Platform,
+                format!(
+                    "{}, but it was {} when the node was added; to add it again: {}",
+                    platform.target(),
+                    node.platform.target(),
+                    command_line(&["arc", "node", "add", "--force", name, &node.ssh]),
+                ),
+            )),
+        };
+        self.note("system", is_known, |platform| platform.target().to_owned());
+        let connection = install_if_missing(context, name, &ssh, None).and_then(|mut open| {
+            let rtt = open.ping()?;
+            Ok((open, rtt))
+        });
+        let connection = self.note("runner", connection, |(_, rtt)| {
+            format!("{VERSION}, answers in {}ms", rtt.as_millis())
+        });
+        let (mut connection, _) = connection?;
+        let machine = ask_machine(&mut connection, node.workdir.as_deref());
+        drop(connection);
+        let variables = machine.and_then(|machine| match &machine.problem {
+            Some(problem) => Err(Error::io(problem.clone())),
+            None => Ok(machine),
+        });
+        let machine = self.note("environment", variables, |machine| {
+            let count = machine.variables.len();
+            format!("{count} variables of the login shell, read again")
+        });
+        if let Some(machine) = machine {
+            let workdir = match machine.has_workdir {
+                true => Ok(()),
+                false => Err(Error::new(
+                    ErrorCode::Directory,
+                    format!("no such directory: {}", machine.workdir),
+                )),
+            };
+            self.note("workdir", workdir, |()| machine.workdir.clone());
+        }
+        self.note("survival", check_survival(&ssh), |()| {
+            "jobs go on when the connection ends".to_owned()
+        });
+        Some(())
+    }
+}
+
+fn doctor(context: &Context, name: &str) -> Result<Response, Error> {
+    const ALL: [&str; 6] = ["ssh", "system", "runner", "environment", "workdir", "survival"];
+
+    let node = find(name)?;
+    let mut doctor = Doctor { checks: Vec::new() };
+    doctor.examine(context, name, &node);
+    let mut checks = doctor.checks;
+    for missing in ALL {
+        if checks.iter().all(|check| check.name != missing) {
+            checks.push(Check {
+                name: missing,
+                ok: None,
+                detail: "not checked, because of what failed before".to_owned(),
+            });
+        }
+    }
+    let is_ok = checks.iter().all(|check| check.ok == Some(true));
+    let line = |check: &Check| {
+        let sign = match check.ok {
+            Some(true) => "ok  ",
+            Some(false) => "FAIL",
+            None => "-   ",
+        };
+        let detail = check.detail.replace('\n', "\n                   ");
+        format!("  {sign} {:<12} {detail}\n", check.name)
+    };
+    let text = format!("[{name}] {}\n", if is_ok { "all is well" } else { "needs a repair" });
+    let text = text + &checks.iter().map(line).collect::<String>();
+    #[derive(Serialize)]
+    struct Data {
+        name: String,
+        checks: Vec<Check>,
+    }
+    let data = Data {
+        name: name.to_owned(),
+        checks,
+    };
+    let response = context.respond_with("node", is_ok, data, text);
+    Ok(Response {
+        exit: if is_ok { 0 } else { exit::FAILURE },
+        ..response
+    })
+}
+
 // ----- arc node refresh -----
 
 #[derive(Serialize)]
@@ -248,7 +386,7 @@ fn refresh(context: &Context, args: NodeRefreshArgs) -> Result<Response, Error> 
             .collect(),
         problem,
     };
-    let response = context.respond("node", data, text);
+    let response = context.respond_with("node", is_ok, data, text);
     Ok(Response {
         exit: if is_ok { 0 } else { exit::FAILURE },
         ..response

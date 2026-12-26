@@ -51,7 +51,7 @@ pub fn enter_scope(args: &[&str]) {
     if cfg!(not(target_os = "linux")) || env::var_os(ENTERED).is_some() || !known().needs_scope {
         return;
     }
-    let Ok(program) = env::current_exe() else {
+    let Ok(program) = files::program() else {
         return;
     };
     let mut command = scoped(&program);
@@ -72,7 +72,7 @@ pub fn leave(is_scoped: bool) -> Result<String, Error> {
         let message = format!("cannot start a process{how}: {problem}");
         Error::new(ErrorCode::Survival, message)
     };
-    let program = env::current_exe().map_err(|error| failed(error.to_string()))?;
+    let program = files::program().map_err(|error| failed(error.to_string()))?;
     let mut command = match is_scoped {
         true => scoped(&program),
         false => Command::new(&program),

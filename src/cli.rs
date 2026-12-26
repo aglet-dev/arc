@@ -29,7 +29,7 @@ pub enum Subcommand {
     /// Add, remove and list the machines that arc knows
     #[command(
         subcommand,
-        override_usage = "arc node add [OPTIONS] NAME SSH_DESTINATION\narc node ls\narc node refresh [OPTIONS] NAME\narc node rm [OPTIONS] NAME"
+        override_usage = "arc node add [OPTIONS] NAME SSH_DESTINATION\narc node ls\narc node refresh [OPTIONS] NAME\narc node doctor NAME\narc node rm [OPTIONS] NAME"
     )]
     Node(NodeCommand),
     /// Print the skill of a command, or that of the whole program
@@ -69,6 +69,12 @@ pub enum NodeCommand {
     Ls,
     /// Read the variables of the login shell again, as after a change of PATH
     Refresh(NodeRefreshArgs),
+    /// Check everything that a job needs: the login, the runner, the variables, and
+    /// whether jobs outlive the connection
+    Doctor {
+        #[arg(value_name = "NAME", value_parser = parse_node)]
+        name: String,
+    },
 }
 
 #[derive(clap::Args)]

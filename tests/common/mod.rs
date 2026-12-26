@@ -143,7 +143,7 @@ impl Bench {
             "{}\nPort {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\n\
              PidFile none\nUsePAM no\nStrictModes no\nPasswordAuthentication no\n\
              KbdInteractiveAuthentication no\nMaxStartups 100\nMaxSessions 100\nSetEnv HOME={}\n",
-            setup.daemon,
+            setup.daemon.replace("@FAR@", far.to_str().unwrap()),
             path("host"),
             path("authorized"),
             far.display(),

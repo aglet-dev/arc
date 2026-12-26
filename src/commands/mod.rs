@@ -19,8 +19,20 @@ pub struct Context {
 impl Context {
     /// The answer of a command that prints either one or the other.
     pub fn respond(&self, command: &'static str, data: impl Serialize, text: String) -> Response {
+        self.respond_with(command, true, data, text)
+    }
+
+    /// The same, although not all is as it should be. The caller sees to the exit
+    /// code.
+    pub fn respond_with(
+        &self,
+        command: &'static str,
+        ok: bool,
+        data: impl Serialize,
+        text: String,
+    ) -> Response {
         match self.is_json {
-            true => Response::json(&Envelope::new(command, true, data), 0),
+            true => Response::json(&Envelope::new(command, ok, data), 0),
             false => Response::said(text),
         }
     }

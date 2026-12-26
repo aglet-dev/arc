@@ -5,7 +5,7 @@ other machines, through the SSH that you have already set up.
 
 ```console
 $ arc push . linux:api
-[linux] pushed 3 files (6.2 KB) to /home/build/api, 212 unchanged, 2.4 KB on the way, 0.3s
+[linux] /home/build/api: sent 3 files (6.2 KB), 212 unchanged, 2.4 KB on the way, 0.3s
 
 $ arc run -n linux -C api -- cargo test
 [linux] #12 /home/build/api exit=101 (3.2s)

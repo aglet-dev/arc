@@ -42,12 +42,12 @@ pub struct Cli {
 pub enum Subcommand {
     /// Run a command on a node
     #[command(
-        override_usage = "arc run -n NODE [OPTIONS] -- PROGRAM [ARGUMENT]...\narc run -n NODE [OPTIONS] 'COMMAND LINE'\narc run -n NODE [OPTIONS] --shell 'TEXT'"
+        override_usage = "arc run -n NODE [OPTIONS] -- PROGRAM [ARGUMENT]...\narc run -n NODE [OPTIONS] 'COMMAND LINE'\narc run -n NODE [OPTIONS] --shell 'TEXT'\narc run -n NODE [OPTIONS] --script FILE [-- ARGUMENT...]"
     )]
     Run(RunArgs),
     /// Start a command that goes on until it is stopped, such as a server
     #[command(
-        override_usage = "arc start [OPTIONS] NODE:NAME -- PROGRAM [ARGUMENT]...\narc start [OPTIONS] NODE:NAME 'COMMAND LINE'\narc start [OPTIONS] NODE:NAME --shell 'TEXT'"
+        override_usage = "arc start [OPTIONS] NODE:NAME -- PROGRAM [ARGUMENT]...\narc start [OPTIONS] NODE:NAME 'COMMAND LINE'\narc start [OPTIONS] NODE:NAME --shell 'TEXT'\narc start [OPTIONS] NODE:NAME --script FILE [-- ARGUMENT...]"
     )]
     Start(StartArgs),
     /// Wait for the end of jobs, and print what has come of them
@@ -155,6 +155,12 @@ pub struct PlaceArgs {
     /// Let the shell of the node, `sh -c`, run this text
     #[arg(long, value_name = "TEXT", conflicts_with = "command")]
     pub shell: Option<OsString>,
+
+    /// Run this script of this machine there, or the one on the standard input with
+    /// `-`. Its `#!` line says what runs it, and without one its extension. The
+    /// arguments for it stand after `--`
+    #[arg(long, value_name = "FILE", conflicts_with = "shell")]
+    pub script: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]

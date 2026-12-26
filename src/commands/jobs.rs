@@ -1,7 +1,9 @@
 //! `arc run`, `start`, `wait`, `log`, `stop` and `status`
 
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -13,6 +15,7 @@ use arc::model::{Envelope, Error, ErrorCode, exit, printable};
 use arc::names::{JobName, LogName};
 use arc::proto::{Frame, Lost};
 use arc::request::{self, Answer, Form, Job, Reply, Request};
+use arc::script::MAX_SIZE;
 use ash::cmdline::Script;
 use ash::process::{STOP_SIGNALS, on_first_signal, watch_signals};
 use ash::text::{Text, command_line};
@@ -85,6 +88,9 @@ fn form(
         return Ok(Form::Shell(text(shell)?));
     }
     let words: Vec<Text> = command.into_iter().map(Text).collect();
+    if let Some(path) = place.script {
+        return Ok(Form::Script(read_script(&path, words)?));
+    }
     if let [line] = &words[..]
         && !has_dashes
     {
@@ -106,6 +112,28 @@ fn form(
             "there is no command to run\nuse: {call} -- PROGRAM [ARGUMENT]..."
         ))),
     }
+}
+
+fn read_script(path: &Path, args: Vec<Text>) -> Result<arc::script::Script, Error> {
+    let is_input = path == Path::new("-");
+    let read = match is_input {
+        true => {
+            let mut content = Vec::new();
+            // More than that is refused, so nobody has to wait for it.
+            let mut input = io::stdin().lock().take(MAX_SIZE as u64 + 1);
+            input.read_to_end(&mut content).map(|_| content)
+        }
+        false => fs::read(path),
+    };
+    let content = read.map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => {
+            let message = format!("no such file here: {}", path.display());
+            Error::new(ErrorCode::NotFound, message)
+        }
+        _ => files::cannot_use(path, &error),
+    })?;
+    let name = path.file_name().filter(|_| !is_input);
+    arc::script::Script::new(name, content, args)
 }
 
 /// What a signal has to say about the job of this call.

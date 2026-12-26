@@ -16,6 +16,7 @@ pub mod proto;
 pub mod remote_env;
 pub mod request;
 pub mod runner;
+pub mod script;
 pub mod survival;
 pub mod sync;
 pub mod transport;

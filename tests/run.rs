@@ -193,3 +193,40 @@ fn json_has_everything() {
     assert_eq!(json["error"]["code"], "unreachable");
     assert_eq!(json["data"]["results"][0]["status"], "unreachable");
 }
+
+#[test]
+fn a_script_of_this_machine_runs_there() {
+    let bench = Bench::new();
+    let put = |name: &str, text: &str| common::put(&bench.near, name, text);
+    put("fix.sh", "echo \"$# $1\"; pwd; echo 'one $HOME'; exit 3\n");
+    let run = |args: &[&str]| bench.arc(&[&["run", "-n", "box", "--script"], args].concat());
+    let done = run(&["fix.sh", "--", "a b", "--json"]).failed(3);
+    let far = bench.far.to_str().unwrap().to_owned();
+    done.says("2 a b").says(&far).says("one $HOME");
+    // The line counts more than the name.
+    put("odd.py", "#!/bin/sh\necho \"from $0\"\n");
+    run(&["odd.py"]).ok().says("from /").says("/odd.py");
+    put("a.py", "import sys\nprint(sys.argv[1:])\n");
+    run(&["a.py", "--", "x", ""]).ok().says("['x', '']");
+    run(&["none.sh"]).failed(125).says("no such file here");
+    put("a.unknown", "x");
+    run(&["a.unknown"])
+        .failed(125)
+        .says("nothing says what runs a.unknown");
+
+    // From the standard input.
+    let mut command = bench.command(&["run", "-n", "box", "--script", "-", "--", "x"]);
+    let input = put("input", "echo \"input $1\"\n");
+    command.stdin(std::fs::File::open(input).unwrap());
+    common::finish(command).ok().says("input x");
+
+    // A service can be one as well.
+    put("serve.sh", "echo ready; exec sleep 100\n");
+    bench
+        .arc(&["start", "box:srv", "--script", "serve.sh"])
+        .ok();
+    common::until("the service is ready", || {
+        bench.arc(&["log", "box:srv"]).out.contains("ready")
+    });
+    bench.arc(&["stop", "box:srv"]).ok();
+}

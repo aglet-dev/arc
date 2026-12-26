@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::model::Error;
+use crate::script::Script;
 use crate::sync::{Source, Summary};
 use crate::tree::Entry;
 
@@ -96,13 +97,15 @@ impl fmt::Display for Caller {
     }
 }
 
-/// The three ways to write a command, as in `ash`.
+/// The ways to write a command. The first three are those of `ash`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Form {
     Program(Vec<Text>),
     Line(String),
     Shell(String),
+    /// Its content comes along.
+    Script(Script),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

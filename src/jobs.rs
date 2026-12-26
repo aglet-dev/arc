@@ -104,6 +104,11 @@ impl Jobs {
         self.state.join("requests").join(format!("{request}.json"))
     }
 
+    /// Where the script of a request is, if it has one.
+    fn script_folder(&self, request: &str) -> PathBuf {
+        self.state.join("scripts").join(request)
+    }
+
     fn entry(&self, request: &str) -> Result<Option<Entry>, Error> {
         let is_valid = |c: char| c.is_ascii_alphanumeric() || c == '-';
         if request.is_empty() || !request.chars().all(is_valid) {
@@ -216,6 +221,10 @@ impl Jobs {
             }
             Form::Line(line) => Command::line(&dir, line),
             Form::Shell(text) => Command::shell(&dir, text),
+            Form::Script(script) => {
+                let folder = self.script_folder(&wanted.request);
+                Command::program(&dir, &script.write(&folder)?)
+            }
         };
         command.label = Some(self.context.node.clone());
         command.time_limit = wanted.time_limit_ms.map(Duration::from_millis);
@@ -243,6 +252,7 @@ impl Jobs {
         let run = self.host.start(command).inspect_err(|_| {
             // Nothing runs, and the same request may come again.
             let _ = fs::remove_file(&file);
+            let _ = fs::remove_dir_all(self.script_folder(&wanted.request));
         })?;
         checkpoint("started");
         entry.run = Some(run.number);
@@ -668,6 +678,15 @@ impl Jobs {
             let run = known.and_then(|entry| self.host.run(self.run_of(&entry)?).ok());
             if !run.is_some_and(|run| run.is_running()) {
                 let _ = fs::remove_file(&path);
+            }
+        }
+        let scripts = fs::read_dir(self.state.join("scripts"));
+        for script in scripts.into_iter().flatten().flatten() {
+            let request = script.file_name();
+            let file = self.entry_file(&request.to_string_lossy());
+            let is_old = files::age(&script.path()).is_some_and(|age| age > KEPT);
+            if is_old && !file.exists() {
+                let _ = fs::remove_dir_all(script.path());
             }
         }
         crate::deploy::delete_old(|version| self.uses(version));

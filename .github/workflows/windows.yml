@@ -5,7 +5,7 @@ name: Windows
 on:
   push:
     branches: [claude/arc-phase-3-93a8ms]
-    paths-ignore: ["**.md", tools/windows-probe/**, .github/workflows/windows-probe.yml]
+    paths-ignore: ["**.md", tools/diag.sh, tools/here.py, tools/there.py, .github/workflows/diag.yml]
 
 permissions:
   contents: read

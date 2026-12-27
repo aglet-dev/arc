@@ -494,3 +494,233 @@ fn a_list_of_a_newer_version_is_left_alone() {
     assert_eq!(bench.text("p/a"), "1");
     assert_eq!(fs::read_to_string(&list).unwrap(), newer);
 }
+
+// ----- Two that push into one directory -----
+
+fn one(bench: &Bench, from: &str, to: &str, rest: &[&str]) -> Output {
+    bench.arc(&[&["push", from, to], rest].concat())
+}
+
+/// What a job in the directory gets to see.
+fn run_cat(bench: &Bench, dir: &str, file: &str) -> Output {
+    bench
+        .arc(&["run", "-n", "box", "-C", dir, "--", "cat", file])
+        .ok()
+}
+
+#[test]
+fn a_worktree_does_not_take_the_place_of_another() {
+    let bench = Bench::new();
+    let api = repository(&bench);
+    git(&api, &["commit", "-qm", "x"]);
+    git(&api, &["worktree", "add", "-q", "../fix"]);
+    let fix = bench.near.join("fix");
+    put(&api, "src/main.rs", "of api");
+    put(&fix, "src/main.rs", "of fix");
+    push(&bench, &[]).ok();
+    let far = bench.far.join("api");
+    let before = files(&far);
+
+    // The same files, so there is nothing to delete that would stop it.
+    fs::copy(api.join("new.txt"), fix.join("new.txt")).unwrap();
+    for rest in [&[][..], &["--dry-run"]] {
+        one(&bench, "fix", "box:api", rest)
+            .failed(125)
+            .says("nothing was written: the last push into")
+            .says(&format!("came from {} on ", api.display()))
+            .says("\n  src/main.rs\n")
+            .never_says("run.sh")
+            .says("such as box:api-2")
+            .says("--force");
+    }
+    let refused = one(&bench, "fix", "box:api", &["--json"]).failed(125);
+    assert_eq!(refused.json()["error"]["code"], "conflict");
+    assert_eq!(files(&far), before);
+    run_cat(&bench, "api", "src/main.rs").says("of api");
+
+    // Each in a place of its own
+    one(&bench, "fix", "box:api-2", &[]).ok();
+    run_cat(&bench, "api-2", "src/main.rs").says("of fix");
+    put(&api, "src/main.rs", "of api again");
+    push(&bench, &[]).ok().says("sent 1 file ");
+
+    // Whoever loses the place is told at the next push.
+    one(&bench, "fix", "box:api", &["--force"]).ok();
+    one(&bench, "fix", "box:api", &[]).ok().says("sent 0 files");
+    push(&bench, &[])
+        .failed(125)
+        .says(&format!("came from {} on ", fix.display()));
+    run_cat(&bench, "api", "src/main.rs").says("of fix");
+    push(&bench, &["--force"]).ok();
+    run_cat(&bench, "api", "src/main.rs").says("of api again");
+}
+
+#[test]
+fn the_same_files_from_elsewhere_claim_nothing() {
+    let bench = Bench::new();
+    for name in ["a", "b"] {
+        put(&bench.near, &format!("{name}/x"), "1");
+    }
+    one(&bench, "a", "box:api", &[]).ok();
+    one(&bench, "b", "box:api", &[])
+        .ok()
+        .says("sent 0 files")
+        .says("the files there are the same, but came from");
+    // The first one goes on.
+    put(&bench.near, "a/x", "2");
+    one(&bench, "a", "box:api", &[]).ok().says("sent 1 file ");
+    one(&bench, "b", "box:api", &[]).failed(125).says("\n  x\n");
+    // Nor does one that only has more.
+    put(&bench.near, "b/x", "2");
+    put(&bench.near, "b/more", "");
+    one(&bench, "b", "box:api", &[])
+        .failed(125)
+        .says("\n  more\n");
+    assert_eq!(names(&bench.far.join("api")), ["x"]);
+    // What was changed on the node is said too, since --force takes both.
+    bench.put("api/x", "by hand");
+    one(&bench, "b", "box:api", &[])
+        .failed(125)
+        .says("came from")
+        .says("changed on the node as well");
+}
+
+#[test]
+fn a_place_belongs_to_a_path_on_a_machine() {
+    let bench = Bench::new();
+    put(&bench.near, "a/x", "1");
+    one(&bench, "a", "box:api", &[]).ok();
+    // The same path on another machine
+    let client = bench.near.join(".local/state/arc/client.json");
+    let own = fs::read_to_string(&client).unwrap();
+    fs::write(&client, "\"0123456789abcdef0123456789abcdef\"").unwrap();
+    put(&bench.near, "a/x", "2");
+    one(&bench, "a", "box:api", &[])
+        .failed(125)
+        .says("came from");
+    fs::write(&client, own).unwrap();
+    one(&bench, "a", "box:api", &[]).ok();
+    // A directory that was moved is another one, until it has said so once.
+    fs::rename(bench.near.join("a"), bench.near.join("b")).unwrap();
+    one(&bench, "b", "box:api", &[]).ok();
+    put(&bench.near, "b/x", "3");
+    one(&bench, "b", "box:api", &[]).failed(125);
+    one(&bench, "b", "box:api", &["--force"]).ok();
+    put(&bench.near, "b/x", "4");
+    one(&bench, "b", "box:api", &[]).ok();
+}
+
+#[test]
+fn a_single_file_takes_no_place_of_another() {
+    let bench = Bench::new();
+    let api = repository(&bench);
+    git(&api, &["commit", "-qm", "x"]);
+    // Inside the other one, as some agents have them.
+    git(&api, &["worktree", "add", "-q", "target/fix"]);
+    let fix = api.join("target/fix");
+    push(&bench, &[]).ok();
+    put(&fix, "src/main.rs", "of fix");
+    let main = ["api/target/fix/src/main.rs", "box:api/src/main.rs"];
+    one(&bench, main[0], main[1], &[])
+        .failed(125)
+        .says("\n  src/main.rs\n");
+    // Another file of the same worktree can take its place.
+    put(&api, "src/other.rs", "other");
+    one(&bench, "api/src/other.rs", main[1], &[]).ok();
+    push(&bench, &[]).ok();
+    one(&bench, main[0], main[1], &["--force"]).ok();
+    push(&bench, &[])
+        .failed(125)
+        .says(&format!("came from {}", fix.join("src/main.rs").display()));
+    push(&bench, &["--force"]).ok();
+    push(&bench, &[]).ok().says("sent 0 files");
+
+    // One that is new there disturbs nobody, and stays.
+    put(&bench.near, "settings", "1");
+    let settings = |rest: &[&str]| one(&bench, "settings", "box:api/conf", rest);
+    settings(&[]).ok();
+    push(&bench, &[]).ok().never_says("deleted");
+    put(&bench.near, "settings", "2");
+    settings(&[]).ok();
+    assert_eq!(bench.text("api/conf"), "2");
+    put(&api, "conf", "of api");
+    push(&bench, &[]).failed(125).says("\n  conf\n");
+    // Without any push of a directory
+    one(&bench, "api/new.txt", "box:etc/conf", &[]).ok();
+    one(&bench, "settings", "box:etc/conf", &[])
+        .failed(125)
+        .says("new.txt on ");
+}
+
+#[test]
+fn a_place_inside_another_one_is_safe_too() {
+    let bench = Bench::new();
+    put(&bench.near, "a/sub/x", "of a");
+    put(&bench.near, "b/x", "of b");
+    one(&bench, "a", "box:api", &[]).ok();
+    one(&bench, "b", "box:api/sub", &[]).failed(125);
+    one(&bench, "b", "box:api/sub", &["--force"]).ok();
+    put(&bench.near, "a/sub/x", "of a again");
+    one(&bench, "a", "box:api", &[]).failed(125).says("sub/x");
+    // And the inner one first
+    one(&bench, "b", "box:web/sub", &[]).ok();
+    one(&bench, "a", "box:web", &[]).failed(125).says("sub/x");
+    assert_eq!(bench.text("web/sub/x"), "of b");
+}
+
+#[test]
+fn only_one_of_two_pushes_at_once_wins() {
+    let bench = Bench::new();
+    for name in ["a", "b"] {
+        put(&bench.near, &format!("{name}/x"), name);
+    }
+    let start = |name: &str| {
+        let mut command = bench.command(&["push", name, "box:api"]);
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        command.spawn().unwrap()
+    };
+    let children = ["a", "b"].map(start);
+    let exits = children.map(|mut child| child.wait().unwrap().code());
+    let winner = match exits {
+        [Some(0), Some(125)] => "a",
+        [Some(125), Some(0)] => "b",
+        _ => panic!("{exits:?}"),
+    };
+    assert_eq!(bench.text("api/x"), winner);
+    let loser = if winner == "a" { "b" } else { "a" };
+    one(&bench, loser, "box:api", &[])
+        .failed(125)
+        .says("came from");
+}
+
+/// The lists that 0.1.0 and 0.2.0 write have no worktree, and nothing about where
+/// a single file came from. If only single files were pushed, there is no source.
+#[test]
+fn an_older_list_protects_what_it_knows() {
+    let bench = Bench::new();
+    let api = repository(&bench);
+    put(&bench.near, "web/src/main.rs", "of web");
+    push(&bench, &[]).ok();
+    let edit = |change: &dyn Fn(&mut serde_json::Value)| {
+        let lists = fs::read_dir(bench.far.join(".local/state/arc/written")).unwrap();
+        let mut lists = lists.map(|entry| entry.unwrap().path());
+        let list = lists.find(|path| path.extension().is_some_and(|it| it == "json"));
+        let list = list.unwrap();
+        let mut value = serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
+        change(&mut value);
+        fs::write(&list, value.to_string()).unwrap();
+    };
+    edit(&|list| {
+        let source = list["source"].as_object_mut().unwrap();
+        assert!(source.remove("top").is_some());
+    });
+    one(&bench, "web/src/main.rs", "box:api/src/main.rs", &[]).failed(125);
+    one(&bench, "web", "box:api", &[]).failed(125);
+    put(&api, "src/main.rs", "newer");
+    one(&bench, "api/src/main.rs", "box:api/src/main.rs", &[]).ok();
+    push(&bench, &[]).ok();
+
+    edit(&|list| list["source"] = serde_json::Value::Null);
+    one(&bench, "web/src/main.rs", "box:api/src/main.rs", &[]).ok();
+    assert_eq!(bench.text("api/src/main.rs"), "of web");
+}

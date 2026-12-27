@@ -483,7 +483,7 @@ arc run -n win --script ./fix.ps1 -- first
 
 * 不要求管理员权限，不修改系统设置，也不要求更改 `sshd` 的默认 Shell。默认 Shell 为 `cmd`、Windows PowerShell、PowerShell 7 与 Git Bash 时都能使用。默认 Shell 为 WSL 时，节点是其中的 Linux。
 
-* 识别系统与安装 Runner 时调用系统自带的 PowerShell，脚本以 `-EncodedCommand` 传递，因此不受默认 Shell 的引号规则影响。Windows ARM 不支持，明确报错。
+* 识别系统与安装 Runner 时调用系统自带的 PowerShell，脚本以 `-EncodedCommand` 传递，因此不受默认 Shell 的引号规则影响。程序由系统自带的 `tar.exe` 接收（Windows 10 1803 与 Server 2019 起自带），因为实测 PowerShell 从连接读取大文件时会停住。Windows ARM 不支持，明确报错。
 
 * 目录与其他系统相同，位于用户主目录（`%USERPROFILE%`）下：`.local\share\arc\<版本>\arc.exe` 与 `.local\state\arc\`。权限沿用主目录的：只有该用户、管理员与系统可以访问，不另行设置。
 

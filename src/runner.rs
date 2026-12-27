@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use ash::text::Text;
 
-use crate::deploy;
 use crate::files;
+use crate::installed;
 use crate::jobs::Jobs;
 use crate::model::{Error, ErrorCode};
 use crate::proto::{Hello, MARK, PROTOCOL, Receiver, Sender, read_message};
@@ -23,6 +23,9 @@ use crate::tree::{self, Entry};
 
 /// `arc runner --stdio`
 pub fn main(starts_jobs: bool) -> ExitCode {
+    #[cfg(windows)]
+    let _ = starts_jobs;
+    #[cfg(unix)]
     if starts_jobs {
         survival::enter_scope(&["runner", "--stdio", "--jobs"]);
     }
@@ -53,7 +56,7 @@ fn serve(mut from: impl Read + Send + 'static, to: impl Write + Send + 'static) 
             Some(request) => break request,
         }
     };
-    deploy::note_use();
+    installed::note_use();
     let reply = answer(request, &to, from).unwrap_or_else(|error| Some(Reply::Refused(error)));
     if let Some(reply) = reply {
         to.send(&reply)?;
@@ -78,7 +81,10 @@ fn answer(
         },
         Request::Look { process } => Reply::Looked(survival::look(&process)?),
         Request::UseScope { on } => {
+            // Windows has nothing of that kind.
+            #[cfg(unix)]
             survival::use_scope(on)?;
+            let _ = on;
             Reply::Done
         }
         Request::Run(request) => Reply::Answer(run(request, to, from)?),
@@ -204,13 +210,13 @@ fn push(request: &Push, to: &Sender, from: &mut Receiver) -> Result<Pushed, Erro
     let given = files::expand(request.dir.as_ref(), &home, &workdir);
     let mut given = sync::real_path(&given)?;
     if let Some(name) = &request.file {
-        if given.is_dir() || request.dir.ends_with('/') {
+        if given.is_dir() || request.dir.ends_with(std::path::is_separator) {
             given.push(name);
         }
         let root = sync::root_of(&given)?;
         let path = given.strip_prefix(&root).unwrap_or(&given).to_owned();
         for entry in &mut entries {
-            entry.path = Text(path.clone().into_os_string());
+            entry.path = tree::portable(&path);
         }
         given = root;
     }
@@ -283,9 +289,7 @@ fn pull(request: &Pull, to: &Sender, from: &mut Receiver) -> Result<(), Error> {
     })?;
     let is_directory = metadata.is_dir();
     // A link to a file is taken for the file.
-    let path = path
-        .canonicalize()
-        .map_err(|error| files::cannot_use(&path, &error))?;
+    let path = files::canonical(&path).map_err(|error| files::cannot_use(&path, &error))?;
     let (root, paths) = match is_directory {
         true => (path.clone(), tree::list_all(&path)?),
         false => {
@@ -301,6 +305,7 @@ fn pull(request: &Pull, to: &Sender, from: &mut Receiver) -> Result<(), Error> {
     }
     sending(to.send(&Reply::Found(Found {
         is_directory,
+        has_modes: cfg!(unix),
         notes,
     })))?;
     for batch in batches(&entries) {

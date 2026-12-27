@@ -1,5 +1,7 @@
 //! The help is a set of Agent Skills: their form, and whether what they say can
 //! be done.
+// Windows has no client. `tools/try-windows.sh` is for that system.
+#![cfg(unix)]
 
 mod common;
 

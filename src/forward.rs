@@ -238,6 +238,8 @@ pub fn main(wanted: Option<&str>) -> ExitCode {
     };
     let ssh = Ssh {
         destination: wanted.destination,
+        // Nothing starts there.
+        is_windows: false,
     };
     let keeper = Arc::new(Keeper {
         ssh,

@@ -1,0 +1,641 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index c720273..350a594 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -63,5 +63,6 @@ windows-sys = { version = "0.61", features = [
+     "Win32_System_Console",
+     "Win32_System_IO",
+     "Win32_System_JobObjects",
++    "Win32_System_Pipes",
+     "Win32_System_Threading",
+ ] }
+diff --git a/src/client.rs b/src/client.rs
+index 8c22d38..0c6b0b9 100644
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -348,16 +348,12 @@ fn spawn(given: Option<Input>, copy: bool) -> io::Result<Spawned> {
+         .stdin(its_input)
+         .stdout(its_output)
+         .stderr(error);
++    #[cfg(unix)]
++    let program = process::spawn(&mut command)?;
+     #[cfg(windows)]
+-    {
+-        use std::os::windows::process::CommandExt;
+-        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+-        // It has a console that nobody sees, which the commands share. Without
+-        // one, each of them would open a window.
+-        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+-    }
++    let program = process::spawn_apart(&mut command)?;
+     Ok(Spawned {
+-        supervisor: Supervisor::Program(process::spawn(&mut command)?),
++        supervisor: Supervisor::Program(program),
+         to,
+         from,
+     })
+diff --git a/src/process/mod.rs b/src/process/mod.rs
+index 6dc121c..3e64e9a 100644
+--- a/src/process/mod.rs
++++ b/src/process/mod.rs
+@@ -14,12 +14,15 @@ use crate::model::exit;
+ #[path = "unix.rs"]
+ mod sys;
+ #[cfg(unix)]
+-pub use sys::{Copy, FileId, copy, file_id, folder_id, is_from, unnamed_file};
++pub use sys::{Copy, copy};
+ #[cfg(windows)]
+ #[path = "windows.rs"]
+ mod sys;
++#[cfg(windows)]
++pub use sys::spawn_apart;
+ 
+ pub use sys::{
++    FileId, file_id, folder_id, is_from, unnamed_file,
+     Group, STOP_ALL, STOP_SIGNALS, STOP_SOME, Waiter, adopt_orphans, boot, detach_from_terminal,
+     end_group, end_groups, has_mark, is_hung_up, is_named_pipe, is_plain_script, is_running,
+     is_same_file, keep_streams_private, kill, marked, members, null_device, own_program,
+diff --git a/src/process/windows.rs b/src/process/windows.rs
+index 4a0c0d8..9776218 100644
+--- a/src/process/windows.rs
++++ b/src/process/windows.rs
+@@ -3,33 +3,42 @@ use std::fs::{File, OpenOptions};
+ use std::io::{self, PipeReader, PipeWriter};
+ use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
+ use std::os::windows::process::CommandExt;
++use std::os::windows::fs::OpenOptionsExt;
+ use std::path::Path;
+ use std::process::{Child, Command, Stdio};
+ use std::ptr::{null, null_mut};
+-use std::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
+-use std::sync::{Mutex, PoisonError};
++use std::sync::atomic::{AtomicIsize, Ordering};
++use std::time::{Duration, Instant};
+ 
+ use windows_sys::Win32::Foundation::{
+     FILETIME, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+-    WAIT_OBJECT_0,
++    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, GetLastError, WAIT_OBJECT_0,
+ };
+-use windows_sys::Win32::Storage::FileSystem::WriteFile;
++use windows_sys::Win32::Storage::FileSystem::{
++    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE,
++    GetFileInformationByHandle, WriteFile,
++};
++use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+ use windows_sys::Win32::System::Console::{
+-    CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, GetStdHandle, STD_ERROR_HANDLE,
+-    STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
++    CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, GenerateConsoleCtrlEvent, GetStdHandle,
++    STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCP, SetConsoleCtrlHandler,
++    SetConsoleOutputCP,
+ };
+ use windows_sys::Win32::System::JobObjects::{
+     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+-    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+-    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
++    JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
++    JobObjectExtendedLimitInformation, OpenJobObjectW, QueryInformationJobObject,
++    SetInformationJobObject, TerminateJobObject,
+ };
+ use windows_sys::Win32::System::Threading::{
+-    CREATE_SUSPENDED, GetExitCodeProcess, GetProcessTimes, INFINITE, OpenProcess,
+-    PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
++    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
++    CreateEventW, EVENT_MODIFY_STATE, GetExitCodeProcess, GetProcessTimes, INFINITE, OpenEventW,
++    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, SetEvent, TerminateProcess,
++    WaitForSingleObject,
+ };
+ 
+-use super::{Args, Exit, Force, Identity, Launch, spawn_lock};
++use super::{Args, Exit, Force, Identity, Launch, Marked, spawn_lock};
+ 
+ #[link(name = "ntdll")]
+ unsafe extern "system" {
+@@ -39,12 +48,68 @@ unsafe extern "system" {
+ }
+ 
+ /// A job object. Windows ends everything in it when the supervisor goes away.
++#[derive(Default)]
+ pub struct Group {
+-    job: OwnedHandle,
++    /// Made with the first process, whose number is in its name.
++    job: Option<OwnedHandle>,
+     children: Vec<Child>,
+     leader: Option<Identity>,
+ }
+ 
++/// From `winnt.h`
++const JOB_OBJECT_QUERY: u32 = 4;
++const JOB_OBJECT_TERMINATE: u32 = 8;
++
++fn wide(text: &str) -> Vec<u16> {
++    text.encode_utf16().chain([0]).collect()
++}
++
++/// By this, other processes of the user find it, also those of another login.
++fn name_of_job(leader: u32) -> Vec<u16> {
++    wide(&format!("Global\\ash-group-{leader}"))
++}
++
++/// The job object of a group whose supervisor may be gone. It is there as long as
++/// anything runs in it.
++fn job_of(leader: u32) -> Option<OwnedHandle> {
++    let name = name_of_job(leader);
++    // SAFETY: the name ends with a zero, and the result is checked.
++    unsafe {
++        let job = OpenJobObjectW(JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, 0, name.as_ptr());
++        (!job.is_null()).then(|| OwnedHandle::from_raw_handle(job))
++    }
++}
++
++fn pids_in(job: &OwnedHandle) -> Vec<u32> {
++    const MAX: usize = 4096;
++    // Two numbers of 32 bits, and then those of the processes.
++    let mut list = vec![0_usize; MAX + 1];
++    let size = size_of_val(&list[..]) as u32;
++    // SAFETY: the call writes at most `size` bytes, and the first field has a
++    // number for each that it has written.
++    unsafe {
++        let to = list.as_mut_ptr().cast::<c_void>();
++        QueryInformationJobObject(raw(job), JobObjectBasicProcessIdList, to, size, null_mut());
++        let count = *to.cast::<u32>().add(1) as usize;
++        list[1..=count.min(MAX)].iter().map(|pid| *pid as u32).collect()
++    }
++}
++
++fn has_processes(job: &OwnedHandle) -> bool {
++    // SAFETY: a zeroed structure is valid. Its size is passed along.
++    unsafe {
++        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
++        let result = QueryInformationJobObject(
++            raw(job),
++            JobObjectBasicAccountingInformation,
++            (&raw mut info).cast(),
++            size_of_val(&info) as u32,
++            null_mut(),
++        );
++        result != 0 && info.ActiveProcesses > 0
++    }
++}
++
+ fn raw(handle: &impl AsRawHandle) -> HANDLE {
+     handle.as_raw_handle()
+ }
+@@ -59,24 +124,31 @@ fn check(result: i32) -> io::Result<()> {
+ 
+ impl Group {
+     pub fn new() -> io::Result<Self> {
+-        // SAFETY: both arguments may be null, and the result is checked.
++        Ok(Self::default())
++    }
++
++    fn create_job(&mut self, leader: u32) -> io::Result<()> {
++        let name = name_of_job(leader);
++        // SAFETY: the name ends with a zero, and the result is checked.
+         let job = unsafe {
+-            let job = CreateJobObjectW(null(), null());
++            let mut job = CreateJobObjectW(null(), name.as_ptr());
++            if !job.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
++                // Something still runs that was left by an older process with this
++                // number.
++                drop(OwnedHandle::from_raw_handle(job));
++                job = CreateJobObjectW(null(), null());
++            }
+             if job.is_null() {
+                 return Err(io::Error::last_os_error());
+             }
+             OwnedHandle::from_raw_handle(job)
+         };
+-        let group = Self {
+-            job,
+-            children: Vec::new(),
+-            leader: None,
+-        };
+-        group.end_with_supervisor(true)?;
+-        Ok(group)
++        self.job = Some(job);
++        self.end_with_supervisor(true)
+     }
+ 
+     fn end_with_supervisor(&self, ends: bool) -> io::Result<()> {
++        let Some(job) = &self.job else { return Ok(()) };
+         // SAFETY: a zeroed structure is valid and says that there is no limit.
+         // Its size is passed along.
+         unsafe {
+@@ -85,7 +157,7 @@ impl Group {
+                 limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+             }
+             check(SetInformationJobObject(
+-                raw(&self.job),
++                raw(job),
+                 JobObjectExtendedLimitInformation,
+                 (&raw const limits).cast(),
+                 size_of_val(&limits) as u32,
+@@ -106,20 +178,27 @@ impl Group {
+             .stdin(launch.stdin)
+             .stdout(launch.stdout)
+             .stderr(launch.stderr)
+-            // It must not start another process before it is in the job.
+-            .creation_flags(CREATE_SUSPENDED);
++            // It must not start another process before it is in the job. Only the
++            // first process of a group can be sent an event of the console.
++            .creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
+         let _lock = spawn_lock();
+         let mut child = command.spawn()?;
+         let process = child.as_handle().try_clone_to_owned()?;
+-        // SAFETY: both handles are open.
+-        let started = unsafe {
+-            check(AssignProcessToJobObject(raw(&self.job), raw(&process))).and_then(|()| {
++        let made = match self.job {
++            None => self.create_job(child.id()),
++            Some(_) => Ok(()),
++        };
++        let started = made.and_then(|()| {
++            let job = self.job.as_ref().expect("it was made");
++            // SAFETY: both handles are open.
++            unsafe {
++                check(AssignProcessToJobObject(raw(job), raw(&process)))?;
+                 match NtResumeProcess(raw(&process)) {
+                     0.. => Ok(()),
+                     status => Err(io::Error::other(format!("cannot resume it: {status:#x}"))),
+                 }
+-            })
+-        };
++            }
++        });
+         if let Err(error) = started {
+             let _ = child.kill();
+             return Err(error);
+@@ -134,10 +213,19 @@ impl Group {
+         self.leader
+     }
+ 
+-    /// Windows has no way to ask a process that shares no console.
+-    pub fn stop(&self, _force: Force) {
+-        // SAFETY: the handle is open.
+-        unsafe { TerminateJobObject(raw(&self.job), 1) };
++    pub fn stop(&self, force: Force) {
++        let Some(job) = &self.job else { return };
++        // SAFETY: takes numbers, and a handle that is open. The numbers belong to
++        // these processes as long as somebody has them open.
++        unsafe {
++            match force {
++                // They share the console of the supervisor.
++                Force::Ask => self.children.iter().for_each(|child| {
++                    GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.id());
++                }),
++                Force::Kill => drop(TerminateJobObject(raw(job), 1)),
++            }
++        }
+     }
+ 
+     pub fn reap(&mut self) {
+@@ -148,18 +236,7 @@ impl Group {
+ 
+     /// Whether anything is left that these processes have started.
+     pub fn is_alive(&self) -> bool {
+-        // SAFETY: a zeroed structure is valid. Its size is passed along.
+-        unsafe {
+-            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+-            let result = QueryInformationJobObject(
+-                raw(&self.job),
+-                JobObjectBasicAccountingInformation,
+-                (&raw mut info).cast(),
+-                size_of_val(&info) as u32,
+-                null_mut(),
+-            );
+-            result != 0 && info.ActiveProcesses > 0
+-        }
++        self.job.as_ref().is_some_and(has_processes)
+     }
+ }
+ 
+@@ -196,8 +273,51 @@ pub fn was_broken_pipe(exit: Exit) -> bool {
+     exit == Exit::Code(0xC000_014B_u32 as i32)
+ }
+ 
+-/// Nothing to do: the job object has ended the processes with the supervisor.
+-pub fn end_group(_identity: Identity) {}
++/// Nothing to do: the job objects have ended the processes with the supervisor.
++pub fn end_groups(_leaders: &[Identity], _grace: Duration) {}
++
++/// Ends what a command has left. Nobody shares a console with it any more, so it
++/// cannot be asked.
++pub fn end_group(group: u32, grace: Duration) {
++    let Some(job) = job_of(group) else { return };
++    // SAFETY: the handle is open.
++    unsafe { TerminateJobObject(raw(&job), 1) };
++    let start = Instant::now();
++    while has_processes(&job) && start.elapsed() <= grace + Duration::from_secs(1) {
++        std::thread::sleep(Duration::from_millis(5));
++    }
++}
++
++/// The processes of a group, except those that have ended.
++pub fn members(group: u32) -> Vec<Identity> {
++    let pids = job_of(group).map_or_else(Vec::new, |job| pids_in(&job));
++    let member = |pid: u32| start_time(pid).map(|start_time| Identity { pid, start_time });
++    pids.into_iter().filter_map(member).collect()
++}
++
++/// A process does not leave the job object of its group, so its members are all
++/// that there is.
++pub fn is_from(_process: Identity, _supervisor: Identity) -> bool {
++    true
++}
++
++pub fn marked(_start: &str, _since: Option<Identity>) -> Vec<Marked> {
++    Vec::new()
++}
++
++pub fn has_mark(_pid: u32, _mark: &str) -> bool {
++    false
++}
++
++/// The start time of a process is a date, which never comes twice.
++pub fn boot() -> Option<&'static str> {
++    None
++}
++
++/// The program that this process runs, to start it again.
++pub fn own_program() -> io::Result<std::path::PathBuf> {
++    std::env::current_exe()
++}
+ 
+ /// Whether this very process still runs.
+ pub fn is_running(identity: Identity) -> bool {
+@@ -232,6 +352,75 @@ pub fn private_file(path: &Path) -> io::Result<File> {
+         .open(path)
+ }
+ 
++/// A file with this content that goes with the last process that has it open.
++pub fn unnamed_file(path: &Path, content: &[u8]) -> io::Result<File> {
++    use std::io::{Seek, Write};
++
++    let _ = std::fs::remove_file(path);
++    let mut options = OpenOptions::new();
++    options.read(true).write(true).create_new(true);
++    let mut file = options.custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(path)?;
++    file.write_all(content)?;
++    file.rewind()?;
++    Ok(file)
++}
++
++/// Tells a folder from a later one with the same name.
++pub type FileId = (u64, u64, u64);
++
++pub fn folder_id(path: &Path) -> Option<FileId> {
++    let mut options = OpenOptions::new();
++    // Only to ask about it, which nobody can be in the way of.
++    options.access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
++    file_id(&options.open(path).ok()?)
++}
++
++/// The same for a file that is open.
++pub fn file_id(file: &File) -> Option<FileId> {
++    // SAFETY: a zeroed structure is valid, and the call only writes to it.
++    let info = unsafe {
++        let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
++        check(GetFileInformationByHandle(raw(file), &mut info)).ok()?;
++        info
++    };
++    let both = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
++    let created = info.ftCreationTime;
++    Some((
++        u64::from(info.dwVolumeSerialNumber),
++        both(info.nFileIndexHigh, info.nFileIndexLow),
++        both(created.dwHighDateTime, created.dwLowDateTime),
++    ))
++}
++
++/// Whether the path still leads to the open file.
++pub fn is_same_file(file: &File, path: &Path) -> bool {
++    file_id(file).is_some_and(|id| folder_id(path) == Some(id))
++}
++
++/// Whether nobody can write to this pipe any more.
++pub fn is_hung_up(pipe: &File) -> bool {
++    // SAFETY: the handle is open, and nothing is asked for but the answer.
++    unsafe {
++        let there = PeekNamedPipe(raw(pipe), null_mut(), 0, null_mut(), null_mut(), null_mut());
++        there == 0 && GetLastError() == ERROR_BROKEN_PIPE
++    }
++}
++
++/// Starts a process that outlives this one, and the login that this one belongs
++/// to: the ssh server of Windows ends all that is in the job object of a login.
++pub fn spawn_apart(command: &mut Command) -> io::Result<Child> {
++    // It has a console that nobody sees, which the commands share. Without one,
++    // each of them would open a window.
++    let flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
++    let _lock = spawn_lock();
++    match command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {
++        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
++            command.creation_flags(flags).spawn()
++        }
++        result => result,
++    }
++}
++
+ pub fn null_device() -> &'static Path {
+     Path::new("NUL")
+ }
+@@ -276,55 +465,123 @@ pub fn detach_from_terminal() {
+     if let Some(root) = std::env::var_os("SystemRoot") {
+         let _ = std::env::set_current_dir(root);
+     }
++    // What the commands print has the encoding of their console, if they ask it.
++    const UTF_8: u32 = 65001;
++    // SAFETY: takes a number only.
++    unsafe {
++        SetConsoleCP(UTF_8);
++        SetConsoleOutputCP(UTF_8);
++    }
+ }
+ 
+ pub fn signal_name(signal: i32) -> String {
+     format!("signal {signal}")
+ }
+ 
+-static MESSAGE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+-static TARGET: AtomicIsize = AtomicIsize::new(0);
+-static RECEIVED: AtomicI32 = AtomicI32::new(0);
++/// Windows has no signals. These are the numbers that Unix has for them.
++const INTERRUPT: i32 = 2;
++const HANG_UP: i32 = 1;
++
++/// Signals that tell `ash` to stop.
++pub const STOP_SIGNALS: [i32; 3] = [INTERRUPT, 15, HANG_UP];
++/// Tells a supervisor to stop everything.
++pub const STOP_ALL: i32 = 15;
++/// Tells a supervisor to look which of its jobs have to stop.
++pub const STOP_SOME: i32 = 10;
+ 
+-/// Sends `message` when this process is told to stop, such as by Ctrl-C. The
+-/// second time ends it at once. Returns the number of the signal that Unix would
+-/// have sent, or 0.
+-pub fn on_stop_signal(to: &impl AsRawHandle, message: Vec<u8>) -> &'static AtomicI32 {
+-    *MESSAGE.lock().unwrap_or_else(PoisonError::into_inner) = message;
+-    TARGET.store(raw(to) as isize, Ordering::SeqCst);
+-    // SAFETY: the function lives as long as the process.
+-    unsafe { SetConsoleCtrlHandler(Some(handle), 1) };
+-    &RECEIVED
++/// Where the notes about events of the console go.
++static NOTES: AtomicIsize = AtomicIsize::new(0);
++
++/// The event that stands for a signal to a process.
++fn name_of_signal(to: Identity, signal: i32) -> Vec<u16> {
++    let Identity { pid, start_time } = to;
++    wide(&format!("Global\\ash-signal-{pid}-{start_time}-{signal}"))
++}
++
++/// From now on, these signals do not end this process. Each arrives as a byte
++/// with its number. To be called once.
++pub fn watch_signals(signals: &[i32], _may_ignore: bool) -> io::Result<PipeReader> {
++    use std::io::Write;
++    use std::os::windows::io::IntoRawHandle;
++
++    let (notes, to) = pipe()?;
++    if signals.contains(&INTERRUPT) {
++        let to = OwnedHandle::from(to.try_clone()?).into_raw_handle();
++        NOTES.store(to as isize, Ordering::SeqCst);
++        // SAFETY: the function lives as long as the process.
++        unsafe { SetConsoleCtrlHandler(Some(handle), 1) };
++    }
++    for signal in [STOP_ALL, STOP_SOME] {
++        if !signals.contains(&signal) {
++            continue;
++        }
++        let name = name_of_signal(Identity::own(), signal);
++        // SAFETY: the name ends with a zero, and the result is checked.
++        let event = unsafe {
++            let event = CreateEventW(null(), 0, 0, name.as_ptr());
++            if event.is_null() {
++                return Err(io::Error::last_os_error());
++            }
++            OwnedHandle::from_raw_handle(event)
++        };
++        let mut to = to.try_clone()?;
++        std::thread::spawn(move || {
++            // SAFETY: the handle is open.
++            while unsafe { WaitForSingleObject(raw(&event), INFINITE) } == WAIT_OBJECT_0 {
++                if to.write_all(&[signal as u8]).is_err() {
++                    return;
++                }
++            }
++        });
++    }
++    Ok(notes)
+ }
+ 
+ /// Runs in a thread of its own.
+ unsafe extern "system" fn handle(event: u32) -> i32 {
+     let signal = match event {
+-        CTRL_C_EVENT | CTRL_BREAK_EVENT => 2,
+-        CTRL_CLOSE_EVENT => 1,
+-        _ => 15,
++        CTRL_C_EVENT | CTRL_BREAK_EVENT => INTERRUPT,
++        CTRL_CLOSE_EVENT => HANG_UP,
++        _ => STOP_ALL,
+     };
+-    if RECEIVED.swap(signal, Ordering::SeqCst) != 0 {
+-        // The next handler, which ends the process.
+-        return 0;
+-    }
+-    let message = MESSAGE.lock().unwrap_or_else(PoisonError::into_inner);
+-    let to = TARGET.load(Ordering::SeqCst) as *mut c_void;
+-    let mut written = 0;
+-    // SAFETY: the buffer is as long as it says. A closed handle is an error.
+-    unsafe {
+-        let length = message.len() as u32;
+-        WriteFile(to, message.as_ptr(), length, &mut written, null_mut());
+-    }
++    let (note, mut written) = (signal as u8, 0);
++    let to = NOTES.load(Ordering::SeqCst) as *mut c_void;
++    // SAFETY: there is one byte to write. A closed handle is an error.
++    unsafe { WriteFile(to, &note, 1, &mut written, null_mut()) };
+     if event == CTRL_CLOSE_EVENT {
+         // Windows ends the process once this returns.
+-        std::thread::sleep(std::time::Duration::from_secs(4));
++        std::thread::sleep(Duration::from_secs(4));
+     }
+     1
+ }
+ 
+-/// Once the connection has ended, Ctrl-C ends `ash` as any other program.
+-pub fn reset_stop_signals() {
++/// These signals end this process again, as any other program.
++pub fn stop_watching(_signals: &[i32]) {
+     // SAFETY: removes the function that was added.
+     unsafe { SetConsoleCtrlHandler(Some(handle), 0) };
+ }
++
++pub fn kill(process: Identity) {
++    // SAFETY: the handle is checked and closed.
++    unsafe {
++        let open = OpenProcess(PROCESS_TERMINATE, 0, process.pid);
++        if open.is_null() {
++            return;
++        }
++        let open = OwnedHandle::from_raw_handle(open);
++        // Nothing else gets its number while it is open.
++        if is_running(process) {
++            TerminateProcess(raw(&open), 1);
++        }
++    }
++}
++
++/// Sends a signal to this very process, or to none.
++pub fn signal(to: Identity, signal: i32) -> bool {
++    let name = name_of_signal(to, signal);
++    // SAFETY: the name ends with a zero, and the handle is checked and closed.
++    unsafe {
++        let event = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
++        !event.is_null() && SetEvent(raw(&OwnedHandle::from_raw_handle(event))) != 0
++    }
++}
+diff --git a/src/session.rs b/src/session.rs
+index 47d4d68..20d2928 100644
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -758,7 +758,6 @@ fn hash(bytes: &[u8]) -> u64 {
+ 
+ /// Others may be able to write to the folder that this one is in, and might have
+ /// put something else there.
+-#[cfg(unix)]
+ pub(crate) fn private_folder(path: &Path) -> Result<(), Error> {
+     create_folder(path).map_err(|error| {
+         let message = format!("cannot use {}: {error}", path.display());
+@@ -790,19 +789,18 @@ fn create_folder(path: &Path) -> io::Result<()> {
+     Ok(())
+ }
+ 
++/// What is in the folder of a user belongs to the user, and to nobody else.
+ #[cfg(windows)]
+-pub(crate) fn private_folder(path: &Path) -> Result<(), Error> {
+-    let created = fs::create_dir(path);
+-    let metadata = path.symlink_metadata();
+-    if metadata.is_ok_and(|metadata| metadata.is_dir()) {
+-        return Ok(());
+-    }
+-    let reason = match created {
+-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => error.to_string(),
+-        _ => "it is not a directory".to_owned(),
+-    };
+-    let message = format!("cannot use {}: {reason}", path.display());
+-    Err(Error::new(ErrorCode::Session, message))
++fn create_folder(path: &Path) -> io::Result<()> {
++    if let Err(error) = fs::create_dir(path)
++        && error.kind() != io::ErrorKind::AlreadyExists
++    {
++        return Err(error);
++    }
++    match path.symlink_metadata()?.is_dir() {
++        true => Ok(()),
++        false => Err(io::Error::other("it is not a directory")),
++    }
+ }
+ 
+ /// Whoever reads the file sees either the old or the new content.

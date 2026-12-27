@@ -10,7 +10,7 @@ use arc::model::{Error, ErrorCode, printable, printable_name};
 use arc::proto::Lost;
 use arc::request::{self, Pushed, Reply, Request, batches};
 use arc::sync::{self, Destination, Source, Summary};
-use arc::tree::{self, Choice, Entry};
+use arc::tree::{self, Choice, Entry, What};
 use ash::output::duration;
 use ash::text::Text;
 use serde_json::{Value, json};
@@ -283,6 +283,15 @@ pub fn pull(context: &Context, args: PullArgs) -> Result<Response, Error> {
     };
     if !found.is_directory && entries[0].path.as_path().components().count() != 1 {
         return Err(at(name)(connection.why(Lost::Broken)));
+    }
+    if !found.has_modes {
+        // What is here already stays as it is.
+        for entry in &mut entries {
+            let here = root.join(entry.path.as_path()).metadata();
+            if let What::File { is_executable, .. } = &mut entry.what {
+                *is_executable = here.is_ok_and(|here| tree::is_executable(&here));
+            }
+        }
     }
     let mut destination = Destination::open(root)?;
     let plan = destination.plan(entries, Vec::new())?;

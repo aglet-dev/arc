@@ -1,9 +1,6 @@
 //! A script of this machine that runs on a node.
 
 use std::ffi::{OsStr, OsString};
-use std::fs;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use ash::text::Text;
@@ -17,7 +14,7 @@ pub const MAX_SIZE: usize = 1 << 20;
 /// Of one that comes from the standard input.
 const UNNAMED: &str = "script";
 /// What runs a file without a `#!` line, by its extension.
-const INTERPRETERS: [(&str, &str); 11] = [
+const INTERPRETERS: [(&str, &str); 14] = [
     ("sh", "sh"),
     ("bash", "bash"),
     ("zsh", "zsh"),
@@ -29,15 +26,49 @@ const INTERPRETERS: [(&str, &str); 11] = [
     ("rb", "ruby"),
     ("pl", "perl"),
     ("lua", "lua"),
+    ("ps1", POWERSHELL),
+    ("bat", CMD),
+    ("cmd", CMD),
 ];
+/// The one that comes with Windows. Elsewhere, it is the one that can be
+/// installed.
+const POWERSHELL: &str = "powershell";
+/// Only Windows has this.
+const CMD: &str = "cmd";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Script {
     pub name: Text,
-    pub content: Text,
+    pub content: Content,
     /// `None` if its first line says that.
     pub interpreter: Option<String>,
     pub args: Vec<Text>,
+}
+
+/// Bytes, which are nearly always a text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Content {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
+impl From<Vec<u8>> for Content {
+    fn from(bytes: Vec<u8>) -> Self {
+        match String::from_utf8(bytes) {
+            Ok(text) => Self::Text(text),
+            Err(error) => Self::Bytes(error.into_bytes()),
+        }
+    }
+}
+
+impl Content {
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(text) => text.as_bytes(),
+            Self::Bytes(bytes) => bytes,
+        }
+    }
 }
 
 impl Script {
@@ -57,7 +88,9 @@ impl Script {
         }
         let first = content.split(|byte| *byte == b'\n').next();
         let first = first.unwrap_or_default();
-        let interpreter = if first.starts_with(b"#!") {
+        let by_name = interpreter(name.map(Path::new));
+        let is_of_windows = [POWERSHELL, CMD].map(Some).contains(&by_name.as_deref());
+        let interpreter = if first.starts_with(b"#!") && !is_of_windows {
             if first.ends_with(b"\r") {
                 return Err(Error::usage(format!(
                     "{shown} has the line ends of Windows, so its first line names a program that \
@@ -66,7 +99,7 @@ impl Script {
             }
             None
         } else {
-            Some(interpreter(name.map(Path::new)).ok_or_else(|| {
+            Some(by_name.ok_or_else(|| {
                 Error::usage(format!(
                     "nothing says what runs {shown}; begin it with a line such as \
                      #!/usr/bin/env python3"
@@ -75,27 +108,122 @@ impl Script {
         };
         Ok(Self {
             name: name.unwrap_or(OsStr::new(UNNAMED)).into(),
-            content: OsString::from_vec(content).into(),
+            content: content.into(),
             interpreter,
             args,
         })
     }
 
     /// Puts it into a folder of its own, and returns the command that runs it.
+    #[cfg(unix)]
     pub fn write(&self, folder: &Path) -> Result<Vec<OsString>, Error> {
-        let parent = folder.parent().expect("it has a name");
-        files::private_folder(parent)?;
-        files::private_folder(folder)?;
-        // Only the last part of a path can be used as a name.
-        let name = Path::new(&self.name.0).file_name();
-        let path: PathBuf = folder.join(name.unwrap_or(OsStr::new(UNNAMED)));
-        let written = files::replace(&path, self.content.0.as_bytes())
-            .and_then(|()| fs::set_permissions(&path, fs::Permissions::from_mode(0o700)));
+        use std::fs::{Permissions, set_permissions};
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = self.path_in(folder)?;
+        let interpreter = match self.interpreter.as_deref() {
+            Some(CMD) => {
+                let message = format!("only Windows can run {}", self.name.shown());
+                return Err(Error::usage(message));
+            }
+            Some(POWERSHELL) => vec!["pwsh", "-NoProfile", "-File"],
+            other => other.into_iter().collect(),
+        };
+        let written = files::replace(&path, self.content.as_bytes())
+            .and_then(|()| set_permissions(&path, Permissions::from_mode(0o700)));
         written.map_err(|error| files::cannot_use(&path, &error))?;
-        let interpreter = self.interpreter.iter().map(OsString::from);
+        let interpreter = interpreter.into_iter().map(OsString::from);
         let args = self.args.iter().map(|arg| arg.0.clone());
         Ok(interpreter.chain([path.into()]).chain(args).collect())
     }
+
+    /// The same on Windows, which knows no `#!` and goes by the extension. Without
+    /// a way to run it, the first word is one that is not found.
+    #[cfg(windows)]
+    pub fn write(&self, folder: &Path) -> Result<Vec<OsString>, Error> {
+        let mut path = self.path_in(folder)?;
+        let mut words: Vec<OsString> = match &self.interpreter {
+            Some(name) => vec![name.into()],
+            None => first_line(self.content.as_bytes()),
+        };
+        let name = words
+            .first()
+            .map(|name| name.to_string_lossy().to_lowercase());
+        let name = name.unwrap_or_default();
+        let mut content = self.content.as_bytes().to_vec();
+        match name.trim_end_matches(".exe") {
+            program @ (POWERSHELL | "pwsh") => {
+                // It takes nothing else for a script.
+                if path
+                    .extension()
+                    .is_none_or(|it| !it.eq_ignore_ascii_case("ps1"))
+                {
+                    path.as_mut_os_string().push(".ps1");
+                }
+                // Without this mark, the one of Windows reads a file with the
+                // letters of the country that the system is set to.
+                if !content.is_ascii() && !content.starts_with(BYTE_ORDER_MARK) {
+                    content.splice(..0, BYTE_ORDER_MARK.iter().copied());
+                }
+                let options = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"];
+                words = vec![program.into()];
+                words.extend(options.map(OsString::from));
+            }
+            CMD => {
+                // It loses its way in a file with other line ends.
+                content = with_carriage_returns(&content);
+                words.clear();
+            }
+            _ => words = crate::windows::program_of_script(words),
+        }
+        let written = files::replace(&path, &content);
+        written.map_err(|error| files::cannot_use(&path, &error))?;
+        let args = self.args.iter().map(|arg| arg.0.clone());
+        Ok(words.into_iter().chain([path.into()]).chain(args).collect())
+    }
+
+    /// Where it goes. Only the last part of a path can be used as a name.
+    fn path_in(&self, folder: &Path) -> Result<PathBuf, Error> {
+        let parent = folder.parent().expect("it has a name");
+        files::private_folder(parent)?;
+        files::private_folder(folder)?;
+        let name = Path::new(&self.name.0).file_name();
+        #[cfg(windows)]
+        let name = name.filter(|name| crate::windows::problem_of(name).is_none());
+        Ok(folder.join(name.unwrap_or(OsStr::new(UNNAMED))))
+    }
+}
+
+#[cfg(windows)]
+const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
+
+/// What a line such as `#!/usr/bin/env python3 -u` names, without its folder.
+#[cfg(any(windows, test))]
+fn first_line(content: &[u8]) -> Vec<OsString> {
+    let line = content.split(|byte| *byte == b'\n').next();
+    let line = String::from_utf8_lossy(line.unwrap_or_default()).into_owned();
+    let line = line.trim().strip_prefix("#!").unwrap_or_default();
+    let mut words = line.split_whitespace();
+    let base = |word: &str| word.rsplit(['/', '\\']).next().unwrap_or(word).to_owned();
+    let mut first = words.next().map(base);
+    if first.as_deref() == Some("env") {
+        let is_option = |word: &&str| word.starts_with('-');
+        first = words.find(|word| !is_option(word)).map(base);
+    }
+    let rest = words.map(str::to_owned);
+    first.into_iter().chain(rest).map(OsString::from).collect()
+}
+
+#[cfg(any(windows, test))]
+fn with_carriage_returns(content: &[u8]) -> Vec<u8> {
+    let mut result = Vec::with_capacity(content.len() + 64);
+    for byte in content {
+        if *byte == b'\n' && result.last() != Some(&b'\r') {
+            result.push(b'\r');
+        }
+        result.push(*byte);
+    }
+    result
 }
 
 /// `sh` if there is no extension to go by.
@@ -125,6 +253,8 @@ mod tests {
         assert_eq!(of(Some("fix"), "x").unwrap().unwrap(), "sh");
         assert_eq!(of(None, "x").unwrap().unwrap(), "sh");
         assert_eq!(of(None, "").unwrap().unwrap(), "sh");
+        assert_eq!(of(Some("a.PS1"), "x").unwrap().unwrap(), "powershell");
+        assert_eq!(of(Some("a.bat"), "x").unwrap().unwrap(), "cmd");
         for (name, content) in [
             ("a.exe", "x"),
             ("a.sh", "\0"),
@@ -132,6 +262,35 @@ mod tests {
             ("a.sh", &"x".repeat(MAX_SIZE + 1)),
         ] {
             assert!(of(Some(name), content).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_first_line_names_a_program() {
+        let of = |line: &str| {
+            let words = first_line(line.as_bytes());
+            let words: Vec<_> = words.iter().map(|word| word.to_str().unwrap()).collect();
+            words.join(" ")
+        };
+        assert_eq!(of("#!/bin/sh\nexit 1"), "sh");
+        assert_eq!(of("#! /bin/bash -eu\n"), "bash -eu");
+        assert_eq!(of("#!/usr/bin/env python3\n"), "python3");
+        assert_eq!(of("#!/usr/bin/env -S node --test\nx"), "node --test");
+        assert_eq!(of("#!powershell\r\n"), "powershell");
+        assert_eq!(of("#!"), "");
+    }
+
+    #[test]
+    fn line_ends_become_those_of_windows() {
+        assert_eq!(with_carriage_returns(b"a\nb\r\n\nc"), b"a\r\nb\r\n\r\nc");
+    }
+
+    #[test]
+    fn any_content_arrives_as_it_is() {
+        for content in [&b"echo \xe6\xbc\xa2"[..], b"echo \xff\n", b""] {
+            let content = Content::from(content.to_vec());
+            let json = serde_json::to_string(&content).unwrap();
+            assert_eq!(serde_json::from_str::<Content>(&json).unwrap(), content);
         }
     }
 }

@@ -255,6 +255,9 @@ pub struct Pushed {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Found {
     pub is_directory: bool,
+    /// Whether the entries tell which files somebody may run. Those of Windows do
+    /// not.
+    pub has_modes: bool,
     pub notes: Vec<String>,
 }
 

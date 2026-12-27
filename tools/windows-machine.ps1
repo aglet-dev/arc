@@ -1,0 +1,51 @@
+# Prepares a Windows of GitHub for `tools/try-windows.sh`: an ssh server, a user
+# who is no administrator, and a Linux beside it that is the client.
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
+    Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null
+}
+$keys = "$env:TEMP\keys"
+mkdir $keys -Force | Out-Null
+cmd /c "ssh-keygen -q -t ed25519 -N """" -f $keys\id_ed25519"
+Start-Service sshd
+
+$admins = "$env:ProgramData\ssh\administrators_authorized_keys"
+Copy-Item "$keys\id_ed25519.pub" $admins
+icacls $admins /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
+
+$password = ConvertTo-SecureString ('Aa1!' + [guid]::NewGuid()) -AsPlainText -Force
+New-LocalUser box -Password $password | Out-Null
+Add-LocalGroupMember -Group Users -Member box -ErrorAction SilentlyContinue
+# The first process of a user makes the folder of that user.
+$login = New-Object System.Management.Automation.PSCredential('box', $password)
+Start-Process cmd -ArgumentList '/c exit' -Credential $login -WorkingDirectory C:\ -Wait
+mkdir C:\Users\box\.ssh -Force | Out-Null
+Copy-Item "$keys\id_ed25519.pub" C:\Users\box\.ssh\authorized_keys
+
+# The first kind of WSL has the network of Windows, and needs no virtual machine.
+$release = 'https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/x86_64'
+curl.exe -fsSL -o alpine.tar.gz "$release/alpine-minirootfs-3.22.0-x86_64.tar.gz"
+wsl --import box C:\box alpine.tar.gz --version 1
+if ($LASTEXITCODE) { throw 'there is no Linux' }
+$here = (wsl -d box -- pwd).Trim()
+@"
+set -e
+apk add --no-cache bash openssh-client-default git curl coreutils diffutils
+cp built/arc /usr/local/bin/arc
+cp built/arc.exe tools/try-windows.sh /root/
+mkdir -p /root/.ssh
+cp '$((wsl -d box -- wslpath -a ($keys -replace '\\','/')).Trim())/id_ed25519' /root/.ssh/
+chmod 700 /root/.ssh /usr/local/bin/arc /root/try-windows.sh
+chmod 600 /root/.ssh/id_ed25519
+ssh-keyscan localhost > /root/.ssh/known_hosts
+cat > /root/try.sh <<'END'
+#!/bin/sh
+export HOME=/root LANG=C.UTF-8
+exec /root/try-windows.sh /usr/local/bin/arc /root/arc.exe $env:USERNAME@localhost box@localhost
+END
+chmod +x /root/try.sh
+"@ -replace "`r", '' | Set-Content -NoNewline -Encoding ascii prepare.sh
+wsl -d box -- sh ./prepare.sh
+if ($LASTEXITCODE) { throw 'the Linux is not ready' }

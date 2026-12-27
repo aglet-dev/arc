@@ -7,26 +7,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::files::{self, RUNNERS};
+use crate::installed::{INSTALL, INSTALLED};
 use crate::model::{Error, ErrorCode, VERSION, printable};
 use crate::transport::{End, Reuse, Ssh};
 
-/// The hidden command that a new runner is started with to take its place.
-pub const INSTALL: &str = "__install";
-/// Its answer, so that nothing else is taken for one.
-const INSTALLED: &str = "arc: installed";
 const RELEASES: &str = "https://github.com/aglet-dev/arc/releases/download";
 /// What the other side may take to look at itself and to answer.
 const PATIENCE: Duration = Duration::from_secs(30);
-/// Runners of other builds go after so much time without use.
-const KEPT: Duration = Duration::from_secs(7 * 24 * 3600);
-/// Its time is that of the last use.
-const USED: &str = "used";
 
 /// The systems that `arc` runs on, as Rust calls them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +30,8 @@ pub enum Platform {
     LinuxIntel,
     #[serde(rename = "aarch64-unknown-linux-musl")]
     LinuxArm,
+    #[serde(rename = "x86_64-pc-windows-msvc")]
+    WindowsIntel,
 }
 
 impl Platform {
@@ -65,6 +60,19 @@ impl Platform {
             Self::MacArm => "aarch64-apple-darwin",
             Self::LinuxIntel => "x86_64-unknown-linux-musl",
             Self::LinuxArm => "aarch64-unknown-linux-musl",
+            Self::WindowsIntel => "x86_64-pc-windows-msvc",
+        }
+    }
+
+    pub fn is_windows(self) -> bool {
+        self == Self::WindowsIntel
+    }
+
+    /// The program in the package of a release.
+    fn program(self) -> &'static str {
+        match self.is_windows() {
+            true => "arc.exe",
+            false => "arc",
         }
     }
 
@@ -74,6 +82,7 @@ impl Platform {
             Self::MacArm => ["macos", "aarch64"],
             Self::LinuxIntel => ["linux", "x86_64"],
             Self::LinuxArm => ["linux", "aarch64"],
+            Self::WindowsIntel => ["windows", "x86_64"],
         }
     }
 }
@@ -87,9 +96,21 @@ fn version() -> String {
 
 /// The command that starts the runner of this build. Every shell knows `~`, and
 /// nothing in it needs quotes.
-pub fn runner_command(starts_jobs: bool) -> String {
+///
+/// On Windows, `cmd` does not know it, but a login begins in the home directory.
+/// The rest is written so that `cmd`, both kinds of PowerShell and the shell of Git
+/// end up with the same: that one takes a single `/` for a folder, and a single
+/// `\\` away, and the others do not mind two of them.
+pub fn runner_command(is_windows: bool, starts_jobs: bool) -> String {
     let jobs = if starts_jobs { " --jobs" } else { "" };
-    format!("~/{RUNNERS}/{}/arc runner --stdio{jobs}", version())
+    let version = version();
+    match is_windows {
+        true => {
+            let folder = RUNNERS.replace('/', r"\\");
+            format!(r"cmd //c {folder}\\{version}\\arc.exe runner --stdio{jobs}")
+        }
+        false => format!("~/{RUNNERS}/{version}/arc runner --stdio{jobs}"),
+    }
 }
 
 /// Logs in and asks for the system. This is the first contact with a machine, so
@@ -99,6 +120,9 @@ pub fn detect(ssh: &Ssh) -> Result<Platform, Error> {
     let command = format!("echo {BEGIN}; uname -s; uname -m; echo arc-system-end");
     let (end, out) = talk(ssh, &command, None)?;
     let answer = out.rsplit_once(BEGIN).map(|(_, answer)| answer);
+    if answer.is_some_and(is_from_windows) {
+        return detect_windows(ssh);
+    }
     let mut lines = answer.unwrap_or_default().lines().map(str::trim).skip(1);
     let (system, machine) = (
         lines.next().unwrap_or_default(),
@@ -112,11 +136,83 @@ pub fn detect(ssh: &Ssh) -> Result<Platform, Error> {
     }
     Platform::of(system, machine).ok_or_else(|| {
         let message = format!(
-            "arc does not run on {system} {machine}; it runs on Linux (x86_64, aarch64) and on \
-             macOS (aarch64)"
+            "arc does not run on {system} {machine}; it runs on Linux (x86_64, aarch64), on macOS \
+             (aarch64) and on Windows (x86_64)"
         );
         Error::new(ErrorCode::Platform, message)
     })
+}
+
+/// Whether the question for the system was answered by a shell of Windows. What it
+/// says depends on the shell, and on whether there are programs from Unix.
+fn is_from_windows(answer: &str) -> bool {
+    // `cmd` repeats the whole line, and PowerShell knows no `uname`.
+    if answer.starts_with(';') {
+        return true;
+    }
+    let mut lines = answer.lines().map(str::trim).skip(1);
+    let system = lines.next().unwrap_or_default();
+    let of_unix = ["MINGW", "MSYS_NT", "CYGWIN_NT", "UCRT64", "CLANG64"];
+    system == "arc-system-end" || of_unix.iter().any(|name| system.starts_with(name))
+}
+
+/// PowerShell is on every Windows, whatever the shell of the login is.
+fn detect_windows(ssh: &Ssh) -> Result<Platform, Error> {
+    const MARK: &str = "arc-machine:";
+    // The variable of this process can be that of an emulated one.
+    let script = format!(
+        r"$k='HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+[Console]::Out.WriteLine('{MARK}'+(Get-ItemProperty $k).PROCESSOR_ARCHITECTURE)"
+    );
+    let (end, out) = talk(ssh, &powershell(&script), None)?;
+    let machine = out.lines().find_map(|line| line.trim().strip_prefix(MARK));
+    match machine {
+        Some("AMD64") => Ok(Platform::WindowsIntel),
+        Some(machine) => {
+            let message = format!("arc does not run on Windows {machine}, only on Windows x86_64");
+            Err(Error::new(ErrorCode::Platform, message))
+        }
+        None => {
+            let said = [&*end.said, out.trim()].join("\n");
+            let said = ard::budget::elide_middle(said.trim(), 400).into_owned();
+            let message = format!("PowerShell does not run commands there: {said}");
+            Err(Error::new(ErrorCode::Platform, message))
+        }
+    }
+}
+
+/// A command that every shell passes on as it is.
+fn powershell(script: &str) -> String {
+    // Without the first line, errors come with the letters of the country. The
+    // second one keeps them from coming as XML.
+    let script = format!(
+        "[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false\n\
+         $ProgressPreference='SilentlyContinue'\n$ErrorActionPreference='Stop'\n\
+         try{{\n{script}\n}}catch{{[Console]::Error.WriteLine($_);exit 1}}"
+    );
+    let units: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let options = "-NoProfile -NonInteractive -OutputFormat Text";
+    format!("powershell {options} -EncodedCommand {}", base64(&units))
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let number = three
+            .iter()
+            .fold(0, |sum, byte| sum << 8 | u32::from(*byte));
+        let number = number << (8 * (3 - three.len()));
+        for place in 0..4 {
+            let sign = SIGNS[(number >> (18 - 6 * place)) as usize & 63];
+            text.push(if place <= three.len() {
+                sign.into()
+            } else {
+                '='
+            });
+        }
+    }
+    text
 }
 
 /// Runs something without a runner. A connection of its own, since the first one
@@ -151,12 +247,11 @@ pub fn install(ssh: &Ssh, platform: Platform, given: Option<&Path>) -> Result<()
     let program = program(platform, given)?;
     let sum = blake3::hash(&program).to_hex();
     let version = version();
-    // Nothing in it means something else within single quotes to any shell.
-    let script = format!(
-        "umask 077 && d=\"$HOME/{RUNNERS}/{version}\" && mkdir -p \"$d\" && t=\"$d/.new.$$\" && \
-         cat >\"$t\" && chmod 700 \"$t\" && \"$t\" {INSTALL} {sum}; s=$?; rm -f \"$t\"; exit $s"
-    );
-    let (end, out) = talk(ssh, &format!("sh -c '{script}'"), Some(&program))?;
+    let command = match platform.is_windows() {
+        true => powershell(&install_on_windows(&version, &sum, program.len())),
+        false => install_on_unix(&version, &sum),
+    };
+    let (end, out) = talk(ssh, &command, Some(&program))?;
     if out.lines().any(|line| line.trim() == INSTALLED) {
         return Ok(());
     }
@@ -169,22 +264,43 @@ pub fn install(ssh: &Ssh, platform: Platform, given: Option<&Path>) -> Result<()
     Err(Error::new(ErrorCode::Deploy, message))
 }
 
-/// Runs on the other machine, as the file that has just arrived.
-pub fn install_self(sum: Option<&str>) -> Result<(), String> {
-    let path = std::env::current_exe().map_err(|error| error.to_string())?;
-    let content = fs::read(&path).map_err(|error| error.to_string())?;
-    if sum != Some(blake3::hash(&content).to_hex().as_str()) {
-        return Err("the file has not arrived as it was sent".to_owned());
-    }
-    let folder = path.parent().ok_or("it is in no folder")?;
-    let runner = folder.join("arc");
-    // Another call may have been faster, and may run it already.
-    if fs::read(&runner).ok().as_ref() != Some(&content) {
-        fs::rename(&path, &runner).map_err(|error| error.to_string())?;
-    }
-    touch(folder);
-    println!("{INSTALLED}");
-    Ok(())
+fn install_on_unix(version: &str, sum: &str) -> String {
+    // Nothing in it means something else within single quotes to any shell.
+    let script = format!(
+        "umask 077 && d=\"$HOME/{RUNNERS}/{version}\" && mkdir -p \"$d\" && t=\"$d/.new.$$\" && \
+         cat >\"$t\" && chmod 700 \"$t\" && \"$t\" {INSTALL} {sum}; s=$?; rm -f \"$t\"; exit $s"
+    );
+    format!("sh -c '{script}'")
+}
+
+/// The ssh server there does not always tell when the input is over, so this
+/// counts the bytes.
+fn install_on_windows(version: &str, sum: &str, size: usize) -> String {
+    let folder = RUNNERS.replace('/', "\\");
+    format!(
+        r"$d=Join-Path $env:USERPROFILE '{folder}\{version}'
+[void][IO.Directory]::CreateDirectory($d)
+$t=Join-Path $d ('new-'+[guid]::NewGuid().ToString('N')+'.exe')
+try{{
+$i=[Console]::OpenStandardInput()
+$f=[IO.File]::Create($t)
+$b=New-Object byte[] 65536
+$n={size}
+while($n -gt 0){{
+$c=$i.Read($b,0,[Math]::Min($n,$b.Length))
+if($c -le 0){{throw 'the file has not arrived as a whole'}}
+$f.Write($b,0,$c)
+$n-=$c
+}}
+$f.Close()
+& $t {INSTALL} {sum}
+$s=$LASTEXITCODE
+}}finally{{
+if($f){{$f.Close()}}
+Remove-Item $t -Force -ErrorAction SilentlyContinue
+}}
+exit $s"
+    )
 }
 
 // ----- Where the program comes from -----
@@ -227,12 +343,12 @@ fn download(platform: Platform) -> Result<Vec<u8>, Error> {
     }
     let folder = std::env::temp_dir().join(format!("arc-download-{}", files::unique()));
     files::private_folder(&folder)?;
-    let result = download_into(&folder, target).map_err(failed);
+    let result = download_into(&folder, target, platform.program()).map_err(failed);
     let _ = fs::remove_dir_all(&folder);
     result
 }
 
-fn download_into(folder: &Path, target: &str) -> Result<Vec<u8>, String> {
+fn download_into(folder: &Path, target: &str, program: &str) -> Result<Vec<u8>, String> {
     let name = format!("arc-{VERSION}-{target}");
     let archive = format!("{name}.tar.gz");
     let given = test_releases();
@@ -259,9 +375,9 @@ fn download_into(folder: &Path, target: &str) -> Result<Vec<u8>, String> {
         .arg(folder.join(&archive))
         .arg("-C")
         .arg(folder)
-        .arg(format!("{name}/arc")))
+        .arg(format!("{name}/{program}")))
     .map_err(|problem| format!("cannot unpack {archive}: {problem}"))?;
-    fs::read(folder.join(&name).join("arc")).map_err(|error| error.to_string())
+    fs::read(folder.join(&name).join(program)).map_err(|error| error.to_string())
 }
 
 fn run(command: &mut Command) -> Result<(), String> {
@@ -289,48 +405,6 @@ fn sum_of(path: &Path) -> io::Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-// ----- Runners of other builds -----
-
-/// Takes note that this runner is in use.
-pub fn note_use() {
-    let path = std::env::current_exe().ok();
-    if let Some(folder) = path.as_deref().and_then(Path::parent)
-        && is_runner(folder)
-    {
-        touch(folder);
-    }
-}
-
-fn touch(folder: &Path) {
-    let file = File::create(folder.join(USED));
-    let _ = file.and_then(|file| file.set_modified(SystemTime::now()));
-}
-
-fn is_runner(folder: &Path) -> bool {
-    let all = files::home().map(|home| home.join(RUNNERS));
-    all.is_ok_and(|all| folder.parent() == Some(&all))
-}
-
-/// Deletes the runners that nobody has used for a week, but none that a job
-/// still needs.
-pub fn delete_old(is_needed: impl Fn(&str) -> bool) {
-    // Nobody here knows what runs on the other machine.
-    if files::is_shared() {
-        return;
-    }
-    let Ok(all) = files::home().map(|home| home.join(RUNNERS)) else {
-        return;
-    };
-    for entry in fs::read_dir(all).into_iter().flatten().flatten() {
-        let folder = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let is_old = files::age(&folder.join(USED)).is_some_and(|age| age > KEPT);
-        if is_old && name != VERSION && !is_needed(&name) {
-            let _ = fs::remove_dir_all(&folder);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,7 +420,48 @@ mod tests {
     #[test]
     fn the_command_needs_no_quotes() {
         let plain = |c: char| c.is_ascii_alphanumeric() || "~/.- ".contains(c);
-        assert!(runner_command(true).chars().all(plain));
+        assert!(runner_command(false, true).chars().all(plain));
+        let command = runner_command(true, true);
+        assert!(
+            command.starts_with(r"cmd //c .local\\share\\arc\\"),
+            "{command}"
+        );
+        assert!(
+            command.ends_with(r"\\arc.exe runner --stdio --jobs"),
+            "{command}"
+        );
+    }
+
+    #[test]
+    fn a_shell_of_windows_shows() {
+        for answer in [
+            "; uname -s; uname -m; echo arc-system-end\r\n",
+            "\r\narc-system-end\r\n",
+            "\nMINGW64_NT-10.0-26100\nx86_64\narc-system-end\n",
+            "\r\nMSYS_NT-10.0-26100\r\nx86_64\r\narc-system-end\r\n",
+        ] {
+            assert!(is_from_windows(answer), "{answer:?}");
+        }
+        for answer in ["\nLinux\nx86_64\narc-system-end\n", "\nDarwin\narm64\n", ""] {
+            assert!(!is_from_windows(answer), "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_for_powershell_is_short_enough_for_every_shell() {
+        for (text, expected) in [("", ""), ("a", "YQ=="), ("ab", "YWI="), ("abc", "YWJj")] {
+            assert_eq!(base64(text.as_bytes()), expected);
+        }
+        let sum = "0".repeat(64);
+        let command = powershell(&install_on_windows(
+            "10.10.10-dev.01234567",
+            &sum,
+            9_999_999,
+        ));
+        // `cmd` takes at most 8191.
+        assert!(command.len() < 6000, "{}", command.len());
+        let plain = |c: char| c.is_ascii_alphanumeric() || "+/=- ".contains(c);
+        assert!(command.chars().all(plain));
     }
 
     #[test]
@@ -355,7 +470,12 @@ mod tests {
         assert_eq!(Platform::of("Linux", "x86_64"), Some(Platform::LinuxIntel));
         assert_eq!(Platform::of("Darwin", "x86_64"), None);
         assert_eq!(Platform::of("FreeBSD", "amd64"), None);
-        for platform in [Platform::MacArm, Platform::LinuxIntel, Platform::LinuxArm] {
+        for platform in [
+            Platform::MacArm,
+            Platform::LinuxIntel,
+            Platform::LinuxArm,
+            Platform::WindowsIntel,
+        ] {
             let name = serde_json::to_value(platform).unwrap();
             assert_eq!(name, platform.target());
         }

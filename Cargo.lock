@@ -31,6 +31,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "toml",
+ "windows-sys",
  "zstd",
 ]
 
@@ -58,7 +59,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "ash"
-version = "0.6.2"
+version = "0.6.4"
 dependencies = [
  "ard",
  "clap",

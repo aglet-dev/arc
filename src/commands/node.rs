@@ -74,8 +74,9 @@ fn add(context: &Context, args: NodeAddArgs) -> Result<Response, Error> {
     if is_taken(&known) {
         return Err(taken());
     }
-    let ssh = Ssh::new(&args.ssh)?;
+    let mut ssh = Ssh::new(&args.ssh)?;
     let platform = deploy::detect(&ssh)?;
+    ssh.is_windows = platform.is_windows();
     let mut connection = install_if_missing(context, &name, &ssh, args.runner_binary.as_deref())?;
     let rtt = connection.ping()?;
     let mut machine = ask_machine(&mut connection, args.workdir.as_deref())?;
@@ -184,6 +185,12 @@ fn check_survival(ssh: &Ssh) -> Result<(), Error> {
         ask(&Request::UseScope { on: false })?;
         return Ok(());
     }
+    if ssh.is_windows {
+        let message = "the ssh server of this machine ends every process of a connection with it, \
+                       and lets none of them leave, so no job would outlive its connection\nthe \
+                       server that comes with Windows allows that, from version 8.1 on";
+        return Err(Error::new(ErrorCode::Survival, message));
+    }
     let user = printable_name(&plain.user);
     let refused = |problem: &str, remedy: &str| {
         let message = format!(
@@ -262,7 +269,8 @@ impl Doctor {
             "ssh",
             node.ssh().and_then(|ssh| {
                 let platform = deploy::detect(&ssh)?;
-                Ok((ssh, platform))
+                let is_windows = platform.is_windows();
+                Ok((Ssh { is_windows, ..ssh }, platform))
             }),
             |_| format!("logs in as {} without a question", node.ssh),
         );

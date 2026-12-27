@@ -247,11 +247,15 @@ pub fn install(ssh: &Ssh, platform: Platform, given: Option<&Path>) -> Result<()
     let program = program(platform, given)?;
     let sum = blake3::hash(&program).to_hex();
     let version = version();
-    let command = match platform.is_windows() {
-        true => powershell(&install_on_windows(&version, &sum, program.len())),
-        false => install_on_unix(&version, &sum),
+    let (command, input) = match platform.is_windows() {
+        true => {
+            let file = format!("new-{}.exe", files::unique());
+            let command = powershell(&install_on_windows(&version, &sum, &file));
+            (command, archive(&file, &program))
+        }
+        false => (install_on_unix(&version, &sum), program),
     };
-    let (end, out) = talk(ssh, &command, Some(&program))?;
+    let (end, out) = talk(ssh, &command, Some(&input))?;
     if out.lines().any(|line| line.trim() == INSTALLED) {
         return Ok(());
     }
@@ -273,34 +277,49 @@ fn install_on_unix(version: &str, sum: &str) -> String {
     format!("sh -c '{script}'")
 }
 
-/// Nothing there tells for certain when the input is over, so this counts the
-/// bytes.
-fn install_on_windows(version: &str, sum: &str, size: usize) -> String {
+/// `[Console]::OpenStandardInput()` of PowerShell comes to a halt within a large
+/// file, so `tar` takes it. It is a part of Windows since 2018.
+fn install_on_windows(version: &str, sum: &str, file: &str) -> String {
     let folder = RUNNERS.replace('/', "\\");
     format!(
         r"$d=Join-Path $env:USERPROFILE '{folder}\{version}'
 [void][IO.Directory]::CreateDirectory($d)
-$t=Join-Path $d ('new-'+[guid]::NewGuid().ToString('N')+'.exe')
+Set-Location -LiteralPath $d
 try{{
-$i=[Console]::OpenStandardInput()
-$f=[IO.File]::Create($t)
-$b=New-Object byte[] 65536
-$n={size}
-while($n -gt 0){{
-$c=$i.Read($b,0,[Math]::Min($n,$b.Length))
-if($c -le 0){{throw 'the file has not arrived as a whole'}}
-$f.Write($b,0,$c)
-$n-=$c
-}}
-$f.Close()
-& $t {INSTALL} {sum}
+& $env:SystemRoot\System32\tar.exe -xmf -
+if($LASTEXITCODE){{throw 'the file has not arrived as a whole'}}
+& .\{file} {INSTALL} {sum}
 $s=$LASTEXITCODE
 }}finally{{
-if($f){{$f.Close()}}
-Remove-Item $t -Force -ErrorAction SilentlyContinue
+Remove-Item {file} -Force -ErrorAction SilentlyContinue
 }}
 exit $s"
     )
+}
+
+/// An archive for `tar` that has this file.
+fn archive(name: &str, content: &[u8]) -> Vec<u8> {
+    const BLOCK: usize = 512;
+    let mut head = [0; BLOCK];
+    let mut put =
+        |at: usize, text: &str| head[at..at + text.len()].copy_from_slice(text.as_bytes());
+    put(0, name);
+    put(100, "0000700\0");
+    put(108, "0000000\0");
+    put(116, "0000000\0");
+    put(124, &format!("{:011o}\0", content.len()));
+    put(136, "00000000000\0");
+    // The sum counts itself as spaces.
+    put(148, "        ");
+    put(156, "0");
+    put(257, "ustar\x0000");
+    let sum: u32 = head.iter().map(|byte| u32::from(*byte)).sum();
+    head[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut archive = head.to_vec();
+    archive.extend(content);
+    // Whole blocks, and two empty ones as the end.
+    archive.resize(archive.len().next_multiple_of(BLOCK) + 2 * BLOCK, 0);
+    archive
 }
 
 // ----- Where the program comes from -----
@@ -453,15 +472,32 @@ mod tests {
             assert_eq!(base64(text.as_bytes()), expected);
         }
         let sum = "0".repeat(64);
-        let command = powershell(&install_on_windows(
-            "10.10.10-dev.01234567",
-            &sum,
-            9_999_999,
-        ));
+        let file = format!("new-{}.exe", files::unique());
+        let command = powershell(&install_on_windows("10.10.10-dev.01234567", &sum, &file));
         // `cmd` takes at most 8191.
         assert!(command.len() < 6000, "{}", command.len());
         let plain = |c: char| c.is_ascii_alphanumeric() || "+/=- ".contains(c);
         assert!(command.chars().all(plain));
+    }
+
+    #[test]
+    fn tar_understands_the_archive() {
+        let folder = std::env::temp_dir().join(files::unique());
+        fs::create_dir(&folder).unwrap();
+        for size in [0, 1, 512, 100_000] {
+            let content: Vec<u8> = (0..size).map(|index| index as u8).collect();
+            let mut tar = Command::new("tar")
+                .args(["-xmf", "-"])
+                .current_dir(&folder)
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let archive = archive("new-1.exe", &content);
+            tar.stdin.take().unwrap().write_all(&archive).unwrap();
+            assert!(tar.wait().unwrap().success(), "{size}");
+            assert_eq!(fs::read(folder.join("new-1.exe")).unwrap(), content);
+        }
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

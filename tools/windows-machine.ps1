@@ -36,18 +36,21 @@ if ($LASTEXITCODE) { throw 'there is no Linux' }
 $here = (wsl -d box -- pwd).Trim()
 @"
 set -e
-apk add --no-cache bash openssh-client-default git curl coreutils diffutils python3
+apk add --no-cache bash openssh git curl coreutils diffutils python3
 cp built/arc /usr/local/bin/arc
 cp built/arc.exe tools/try-windows.sh tools/gate.py /root/
 mkdir -p /root/.ssh
 cp '$((wsl -d box -- wslpath -a ($keys -replace '\\','/')).Trim())/id_ed25519' /root/.ssh/
 chmod 700 /root/.ssh /usr/local/bin/arc /root/try-windows.sh
 chmod 600 /root/.ssh/id_ed25519
+ssh-keygen -qA
+ssh-keygen -y -f /root/.ssh/id_ed25519 > /root/.ssh/authorized_keys
 ssh-keyscan localhost > /root/.ssh/known_hosts
 cat > /root/try.sh <<'END'
 #!/bin/sh
 export HOME=/root LANG=C.UTF-8
-exec /root/try-windows.sh /usr/local/bin/arc /root/arc.exe $env:USERNAME@localhost box@localhost
+/usr/sbin/sshd -p 2222
+exec /root/try-windows.sh /usr/local/bin/arc /root/arc.exe $env:USERNAME@localhost box@localhost ssh://root@localhost:2222
 END
 chmod +x /root/try.sh
 "@ -replace "`r", '' | Set-Content -NoNewline -Encoding ascii prepare.sh

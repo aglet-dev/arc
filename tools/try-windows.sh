@@ -1,7 +1,7 @@
 #!/bin/bash
 # Works with a real Windows through its own ssh server, from a Linux.
 #
-#   tools/try-windows.sh ARC RUNNER ADMINISTRATOR [USER]
+#   tools/try-windows.sh ARC RUNNER ADMINISTRATOR [USER] [LINUX]
 #
 # RUNNER is the program for Windows, and the others are destinations for ssh. The
 # first one may change settings of the system, and has Python. Goes on after a
@@ -11,6 +11,7 @@ arc=$1
 runner=$2
 admin=$3
 user=${4:-}
+linux=${5:-}
 export ARC_SESSION=try-$$
 tools=$(cd "$(dirname "$0")" && pwd)
 here=$(mktemp -d)
@@ -39,6 +40,8 @@ there() {
     timeout -k 5 60 ssh -n -o BatchMode=yes "$admin" powershell -NoProfile -NonInteractive -OutputFormat Text \
         -EncodedCommand "$(printf '$ProgressPreference="SilentlyContinue"\n%s' "$1" | iconv -t UTF-16LE | base64 -w0)" | tr -d '\r'
 }
+# The highest number in what `status --json` prints
+newest() { grep -o '"run":[0-9]*' | cut -d: -f2 | sort -n | tail -1; }
 log_out() {
     for socket in /tmp/arc-"$(id -u)"/*; do
         [ -S "$socket" ] && ssh -o ControlPath="$socket" -O exit x 2>/dev/null
@@ -72,6 +75,8 @@ done
 there "Remove-ItemProperty '$key' -Name DefaultShell -ErrorAction SilentlyContinue" >/dev/null
 log_out
 
+[ $code = 0 ] || { echo "nothing else can work"; exit 1; }
+
 title "the node"
 call node doctor win; is "doctor" 0 "$code"; echo "$out"
 call status win; is "status" 0 "$code"; has "its tags" "windows,x86_64" "$out"
@@ -99,7 +104,8 @@ printf 'param($a)\nWrite-Output "漢字 $a"\nexit 5\n' > s.ps1
 call run -n win --script s.ps1 -- 'x y'; is "a script of PowerShell" 5 "$code"; has "its letters" "漢字 x y" "$out"
 printf '@echo off\ngoto end\n:no\necho no\n:end\necho bat %%~1\nexit /b 6\n' > s.bat
 call run -n win --script s.bat -- 'x y'; is "a script of cmd" 6 "$code"; has "its argument" "bat x y" "$out"; hasnt "its labels" "no" "$out"
-call run -n win --script s.bat -- 'a&whoami' '%OS%'; hasnt "nothing of an argument runs" "Windows_NT" "$out"; echo "$out"
+printf '@echo "%%~1" "%%~2"\n' > quoted.bat
+call run -n win --script quoted.bat -- 'a&whoami' '%OS%'; has "nothing of an argument runs" '"a&whoami" "%OS%"' "$out"
 printf '#!/usr/bin/env python3\nimport sys, json; print(json.dumps(sys.argv[1:])); sys.exit(7)\n' > s
 call run -n win --script s -- 'x y'; is "a script of Python" 7 "$code"; has "its arguments" '["x y"]' "$out"
 printf 'echo "sh $1"; exit 8\n' > s.sh
@@ -116,7 +122,7 @@ for way in KILL TERM; do
     sleep 3
     kill -$way $pid; wait $pid 2>/dev/null
     log_out
-    run=$(limited status win --json | grep -o '"run":[0-9]*' | head -1 | cut -d: -f2)
+    run=$(limited status win --json | newest)
     call wait "win#$run"; is "after SIG$way: exit code" 9 "$code"
     call log "win#$run"; has "after SIG$way: the whole log" "line 7" "$out"
 done
@@ -155,7 +161,7 @@ for way in cut close freeze; do
     if [ $way = cut ]; then is "$way: connects anew" 3 "$code"; has "$way: all of the output" "step 5" "$out"
     else is "$way: tells that the job goes on" 75 "$code"; has "$way: says so" "connection lost" "$out"; fi
     gate open
-    run=$(limited status net --json | grep -o '"run":[0-9]*' | head -1 | cut -d: -f2)
+    run=$(limited status net --json | newest)
     call wait "net#$run"; is "$way: the exit code" 3 "$code"; has "$way: the whole log" "step 5" "$out"
     is "$way: it has run once" 1 "$(begun begun)"
 done
@@ -191,7 +197,7 @@ print("error: broken"); sys.exit(2)'
 gate cut; after=$(cat gate/received)
 is "a long output" 2 "$code"; has "its error" "error: broken" "$out"
 [ $((after - before)) -lt 20000 ] && ok "is shortened there ($((after - before)) bytes)" || bad "is shortened there" "$((after - before)) bytes"
-run=$(limited status net --json | grep -o '"run":[0-9]*' | head -1 | cut -d: -f2)
+run=$(limited status net --json | newest)
 call log "net#$run:1-50"; has "any line of it" "$(printf '%049d' 49)" "$out"
 
 title "two sessions"
@@ -292,12 +298,25 @@ if [ -n "$user" ]; then
     call node add box "$user" --runner-binary "$runner"; is "node add" 0 "$code"; echo "$out"
     call run -n box --detach-after 0 --shell 'ping -n 5 127.0.0.1 >nul & echo done & exit /b 4'
     log_out
-    call wait "box#$(limited status box --json | grep -o '"run":[0-9]*' | head -1 | cut -d: -f2)"
+    call wait "box#$(limited status box --json | newest)"
     is "a job outlives the connection" 4 "$code"; has "its output" "done" "$out"
     call push p/src box:src; is "push" 0 "$code"
     ln -s b p/src/l; call push p/src box:src; echo "a link: $code $out"; rm p/src/l
     call run --all --shell 'whoami'; is "both at once" 0 "$code"; echo "$out"
     call stop box --all; call node rm box; is "node rm" 0 "$code"
+fi
+
+if [ -n "$linux" ]; then
+    title "a Linux beside it"
+    ssh-keyscan -p "$(echo "$linux" | grep -o '[0-9]*$')" localhost >> ~/.ssh/known_hosts 2>/dev/null
+    call node rm net --force; call node rm box --force
+    call node add linux "$linux"; is "node add" 0 "$code"; echo "$out"
+    call run --all --shell 'echo hello'; is "both of them" 0 "$code"; echo "$out"
+    has "each has its part" "[linux]" "$out"; has "the other one too" "[win]" "$out"; has "how many" "2 nodes: 2 ok" "$out"
+    call run --all --shell 'exit 3'; is "a failure on both" 3 "$code"
+    call run --tag windows --shell 'ver'; is "only that system" 0 "$code"; has "which one" "Windows" "$out"
+    call run --all --shell 'command -v sh'; is "a failure on one" 1 "$code"; echo "$out"
+    call node rm linux --force
 fi
 
 title "times"

@@ -5,7 +5,7 @@ name: Windows
 on:
   push:
     branches: [claude/arc-phase-3-93a8ms]
-    paths-ignore: ["**.md"]
+    paths-ignore: ["**.md", tools/diag.sh, .github/workflows/diag.yml]
 
 permissions:
   contents: read

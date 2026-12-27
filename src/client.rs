@@ -185,12 +185,12 @@ pub fn connect(peer: &Peer, how: How) -> Result<(Connection, Option<String>), Er
     Ok((open_installed(&ssh, how)?, Some(note)))
 }
 
-/// Right after an installation.
+/// Where the runner has been installed before.
 pub fn open_installed(ssh: &Ssh, how: How) -> Result<Connection, Error> {
     Connection::open(ssh, how).map_err(|failure| match failure {
         Failure::Error(error) => error,
         Failure::NotInstalled { said } => {
-            let message = format!("the runner was installed, but it does not start: {said}");
+            let message = format!("the runner is installed, but it does not start: {said}");
             Error::new(ErrorCode::Deploy, message)
         }
     })

@@ -2,6 +2,7 @@
 //! with the connection. Nothing listens there, and nothing stays but the jobs.
 
 use std::io::{self, BufReader, Read, Write};
+use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
@@ -109,6 +110,10 @@ fn answer(
             let jobs = Jobs::open(request.context.clone())?;
             Reply::Answer(jobs.stop(&request)?)
         }
+        Request::Reach { host, port } => {
+            to.keep_alive();
+            Reply::Reached(reach(&host, port))
+        }
         Request::Push(request) => {
             to.keep_alive();
             let mut from = Receiver::new(from);
@@ -180,6 +185,24 @@ fn run(request: Run, to: &Sender, from: impl Read + Send + 'static) -> Result<An
     }
     answer.notes.extend(environment.problem);
     Ok(answer)
+}
+
+fn reach(host: &str, port: u16) -> Result<IpAddr, String> {
+    const LIMIT: Duration = Duration::from_secs(5);
+    let addresses = (host, port).to_socket_addrs();
+    let addresses = addresses.map_err(|error| format!("there is no host '{host}': {error}"))?;
+    let mut problem = format!("the host '{host}' has no address");
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, LIMIT) {
+            Ok(_) => return Ok(address.ip()),
+            // Windows has many words for that.
+            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                problem = "Connection refused".to_owned();
+            }
+            Err(error) => problem = error.to_string(),
+        }
+    }
+    Err(problem)
 }
 
 // ----- Files -----

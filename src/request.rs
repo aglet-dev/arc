@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::net::IpAddr;
 
 use ash::embed::Status as JobStatus;
 use ash::text::Text;
@@ -39,6 +40,11 @@ pub enum Request {
     Log(Log),
     Stop(Stop),
     Status(Status),
+    /// Whether something listens at a port that the machine can reach.
+    Reach {
+        host: String,
+        port: u16,
+    },
     /// Messages with entries follow, and an empty one.
     Push(Push),
     Pull(Pull),
@@ -244,6 +250,9 @@ pub enum Reply {
         run: u64,
     },
     Answer(Answer),
+    /// The address of the host that has answered, or the reason of the last one that
+    /// has not.
+    Reached(Result<IpAddr, String>),
     /// Files that an earlier push has written. The client answers which of them it
     /// still has.
     Others(Vec<Text>),

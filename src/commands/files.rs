@@ -66,6 +66,20 @@ pub fn push(context: &Context, args: PushArgs) -> Result<Response, Error> {
         return Err(Error::usage(message));
     }
 
+    if node.platform.is_windows() {
+        // They would get other names there.
+        let paths = entries.iter().map(|entry| entry.path.as_path());
+        let odd: Vec<&Path> = paths.filter(|path| path.to_str().is_none()).collect();
+        if !odd.is_empty() {
+            let message = format!(
+                "nothing was sent, because Windows cannot have files whose names are not valid \
+                 Unicode:{}",
+                tree::some(odd.into_iter())
+            );
+            return Err(Error::new(ErrorCode::Path, message));
+        }
+    }
+
     let caller = caller(context.session.as_deref(), &context.current)?;
     let request = Request::Push(request::Push {
         context: context.request(name, &node)?,

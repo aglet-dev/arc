@@ -184,10 +184,10 @@ fn every_example_works() {
     let mut done = BTreeSet::new();
     for (name, text) in texts {
         let mut examples = examples(&text);
-        // These speak of a machine that is not there, or of an ID.
+        // These speak of a machine that is not there or has Windows, or of an ID.
         examples.retain(|example| {
             let is_other = |part: &str| example.contains(part);
-            !["10.0.0.7", "SKILL.md", "--request", "PATTERN"]
+            !["10.0.0.7", " win", "SKILL.md", "--request", "PATTERN"]
                 .iter()
                 .any(|it| is_other(it))
                 && done.insert(example.clone())

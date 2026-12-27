@@ -15,6 +15,7 @@ TARGETS = (
     "aarch64-apple-darwin",
     "aarch64-unknown-linux-musl",
     "x86_64-unknown-linux-musl",
+    "x86_64-pc-windows-msvc",
 )
 # Where a package has the choice, `arc` takes the MIT license.
 OTHER_CHOICES = ("APACHE", "UNLICENSE", "COPYING", "COPYRIGHT")

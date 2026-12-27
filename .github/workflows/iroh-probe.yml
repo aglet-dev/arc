@@ -1,0 +1,60 @@
+# Only measures how long iroh takes to connect two machines behind a NAT each.
+# It goes before the pull request is ready.
+name: iroh probe
+
+on:
+  push:
+    branches: [claude/arc-phase-3-93a8ms]
+    paths: [tools/iroh-probe/**, .github/workflows/iroh-probe.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release --manifest-path tools/iroh-probe/Cargo.toml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: irohprobe
+          path: tools/iroh-probe/target/release/irohprobe
+  listen:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: irohprobe }
+      - run: |
+          chmod +x irohprobe
+          curl -s https://ipinfo.io/json | jq '{city,region,country,org}'
+          (timeout 420 ./irohprobe listen > address 2> said &)
+          for _ in $(seq 40); do [ -s address ] && break; sleep 0.5; done
+          cat said; jq -c '.addrs[]|keys' address
+      - uses: actions/upload-artifact@v7
+        with: { name: address, path: address }
+      - run: sleep 300
+  connect:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: irohprobe }
+      - run: |
+          chmod +x irohprobe
+          curl -s https://ipinfo.io/json | jq '{city,region,country,org}'
+          for _ in $(seq 60); do
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n address 2>/dev/null && break
+            sleep 3
+          done
+          for mode in relay direct id; do
+            echo "== $mode"
+            timeout 60 ./irohprobe connect "$(cat address)" $mode || echo "does not connect"
+          done
+          curl -so /dev/null -w 'for comparison, https to github.com: tcp %{time_connect}s, tls %{time_appconnect}s\n' https://github.com

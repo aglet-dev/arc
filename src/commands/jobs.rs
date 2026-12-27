@@ -211,6 +211,11 @@ fn launch(
     let dir = job.dir.map(|dir| dir.into_string()).transpose();
     let dir = dir.map_err(|_| Error::usage("the directory is not valid Unicode"))?;
     let request = |name: &str, node: &Node, id: String| {
+        if node.platform.is_windows() && !job.form.is_unicode() {
+            // It would arrive as something else.
+            let message = "a word of the command is not valid Unicode, which Windows cannot take";
+            return Err(Error::usage(message));
+        }
         Ok(request::Run {
             context: limited(context.request(name, node)?, max_total),
             request: id,

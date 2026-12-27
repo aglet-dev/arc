@@ -109,6 +109,17 @@ pub enum Form {
     Script(Script),
 }
 
+impl Form {
+    pub fn is_unicode(&self) -> bool {
+        let words = match self {
+            Self::Program(words) => words,
+            Self::Script(script) => &script.args,
+            Self::Line(_) | Self::Shell(_) => return true,
+        };
+        words.iter().all(|word| word.0.to_str().is_some())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub context: Context,

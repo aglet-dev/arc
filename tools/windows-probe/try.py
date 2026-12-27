@@ -48,10 +48,14 @@ $d=Join-Path $env:USERPROFILE '.local\share\arc\0'
 [void][IO.Directory]::CreateDirectory($d)
 $i=[Console]::OpenStandardInput()
 $f=[IO.File]::Create((Join-Path $d 'probe.exe'))
-$i.CopyTo($f)
+$b=New-Object byte[] 65536
+$n=SIZE
+while($n -gt 0){$c=$i.Read($b,0,[Math]::Min($n,$b.Length));if($c -le 0){break};$f.Write($b,0,$c);$n-=$c}
 $f.Close()
-'installed'
+"installed, missing $n"
 """
+
+INSTALL = INSTALL.replace("SIZE", str(len(PROBE)))
 
 SHELLS = {
     "cmd": None,
@@ -97,6 +101,8 @@ for user in sys.argv[2:]:
         first = open(mark).read()
         time.sleep(0.6)
         print(f"    alive={first != open(mark).read()} after {pause}s more", flush=True)
+    show("end of input", ssh(user, encoded("[Console]::In.ReadToEnd().Length"), b"abc"))
+    show("end of input, cmd", ssh(user, "findstr x", b"xyz\r\n"))
     for shell, path in SHELLS.items():
         set_shell(path)
         print(f"== {user} with {shell}", flush=True)

@@ -22,6 +22,8 @@ const USED: &str = "used";
 /// How the names of programs start that had to make room while they ran.
 #[cfg(windows)]
 const ASIDE: &str = "old-";
+/// Begins the name of a program for Windows that has just been sent there.
+pub const NEW: &str = "new-";
 
 /// Runs on the other machine, as the file that has just arrived.
 pub fn install_self(sum: Option<&str>) -> Result<(), String> {
@@ -107,7 +109,11 @@ pub fn delete_old(is_needed: impl Fn(&str) -> bool) {
 #[cfg(windows)]
 fn delete_aside(folder: &Path) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        if entry.file_name().to_string_lossy().starts_with(ASIDE) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // What came with a connection that broke off
+        let is_left = name.starts_with(NEW)
+            && files::age(&entry.path()).is_some_and(|age| age > Duration::from_secs(3600));
+        if name.starts_with(ASIDE) || is_left {
             let _ = fs::remove_file(entry.path());
         }
     }

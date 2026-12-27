@@ -193,6 +193,41 @@ pub fn leads_inside(path: &Path, target: &Path) -> bool {
     !target.as_os_str().is_empty()
 }
 
+/// Where a link at `path` ends, with the links among these entries on the way.
+#[cfg(any(windows, test))]
+pub fn follow(entries: &[Entry], path: &Path, target: &Path) -> PathBuf {
+    /// Those that lead to each other have no end.
+    const MOST: usize = 40;
+
+    let links: HashMap<&Path, &Path> = entries
+        .iter()
+        .filter_map(|entry| match &entry.what {
+            What::Link { target } => Some((entry.path.as_path(), target.as_path())),
+            What::File { .. } => None,
+        })
+        .collect();
+    let mut at = path.parent().unwrap_or(Path::new("")).to_owned();
+    let mut left: Vec<Component> = target.components().rev().collect();
+    let mut count = 0;
+    while let Some(part) = left.pop() {
+        match part {
+            Component::ParentDir => drop(at.pop()),
+            Component::Normal(name) => {
+                at.push(name);
+                if count < MOST
+                    && let Some(next) = links.get(&*at)
+                {
+                    count += 1;
+                    at.pop();
+                    left.extend(next.components().rev());
+                }
+            }
+            _ => {}
+        }
+    }
+    at
+}
+
 pub fn shown(path: &Path) -> String {
     printable_name(&path.to_string_lossy())
 }
@@ -591,5 +626,29 @@ mod tests {
         assert!(!inside("a", "b/../../c/d"));
         assert!(!inside("a", "/etc/passwd"));
         assert!(!inside("a", ""));
+    }
+
+    #[test]
+    fn links_are_followed_to_their_end() {
+        let link = |path: &str, target: &str| Entry {
+            path: path.to_owned().into(),
+            what: What::Link {
+                target: target.to_owned().into(),
+            },
+        };
+        let entries = [
+            link("Headers", "Versions/Current/Headers"),
+            link("Versions/Current", "A"),
+            link("a", "b"),
+            link("b", "a"),
+        ];
+        let end = |path: &str, target: &str| follow(&entries, Path::new(path), Path::new(target));
+        assert_eq!(
+            end("Headers", "Versions/Current/Headers"),
+            Path::new("Versions/A/Headers")
+        );
+        assert_eq!(end("x/y", "../Versions/./A"), Path::new("Versions/A"));
+        // Those that go round in circles end somewhere.
+        end("a", "b");
     }
 }

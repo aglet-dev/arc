@@ -88,9 +88,7 @@ impl Script {
         }
         let first = content.split(|byte| *byte == b'\n').next();
         let first = first.unwrap_or_default();
-        let by_name = interpreter(name.map(Path::new));
-        let is_of_windows = [POWERSHELL, CMD].map(Some).contains(&by_name.as_deref());
-        let interpreter = if first.starts_with(b"#!") && !is_of_windows {
+        let interpreter = if first.starts_with(b"#!") {
             if first.ends_with(b"\r") {
                 return Err(Error::usage(format!(
                     "{shown} has the line ends of Windows, so its first line names a program that \
@@ -99,7 +97,7 @@ impl Script {
             }
             None
         } else {
-            Some(by_name.ok_or_else(|| {
+            Some(interpreter(name.map(Path::new)).ok_or_else(|| {
                 Error::usage(format!(
                     "nothing says what runs {shown}; begin it with a line such as \
                      #!/usr/bin/env python3"

@@ -104,6 +104,9 @@ fn lists() -> Result<PathBuf, Error> {
 }
 
 fn list_of(root: &Path) -> Result<PathBuf, Error> {
+    // A long path has another form there as soon as it exists.
+    #[cfg(windows)]
+    let root = &crate::windows::without_prefix(root);
     let sum = blake3::hash(root.as_os_str().as_encoded_bytes()).to_hex();
     Ok(lists()?.join(format!("{}.json", &sum[..32])))
 }
@@ -122,11 +125,15 @@ pub fn root_of(file: &Path) -> Result<PathBuf, Error> {
 
 /// The path without links, also if its last parts do not exist yet.
 pub fn real_path(path: &Path) -> Result<PathBuf, Error> {
-    let mut missing = Vec::new();
+    let mut missing: Vec<OsString> = Vec::new();
     let mut there = path;
     loop {
         match files::canonical(there) {
             Ok(real) => {
+                #[cfg(windows)]
+                for name in &missing {
+                    crate::windows::check_name(name)?;
+                }
                 let missing = missing.iter().rev();
                 return Ok(missing.fold(real, |path, name| path.join(name)));
             }
@@ -229,6 +236,9 @@ impl Destination {
     /// Finds out what to do, and changes nothing. `gone` are files that were
     /// written before and that the other side does not have any more.
     pub fn plan(&self, entries: Vec<Entry>, gone: Vec<Text>) -> Result<Plan, Error> {
+        // Before anything takes one of them for a path of Windows.
+        #[cfg(windows)]
+        check_names(&entries)?;
         let odd = |entry: &&Entry| !is_inside(entry.path.as_path());
         if let Some(odd) = entries.iter().find(odd) {
             let path = tree::shown(odd.path.as_path());
@@ -236,8 +246,6 @@ impl Destination {
             return Err(Error::new(ErrorCode::Path, message));
         }
         tree::check_links(&entries)?;
-        #[cfg(windows)]
-        check_names(&entries)?;
         let failed =
             |path: &Path, error: io::Error| files::cannot_use(&self.root.join(path), &error);
         let mut known: HashMap<&Text, (Option<Stamp>, &What)> = HashMap::new();
@@ -258,16 +266,32 @@ impl Destination {
         let is_folded = self.is_folded();
         let mut names: HashMap<OsString, &Path> = HashMap::new();
         if is_folded {
+            let same = |one: &Path, other: &Path| {
+                let message = format!(
+                    "the system there does not tell {} from {}, so only one of them could be there",
+                    tree::shown(one),
+                    tree::shown(other)
+                );
+                Err(Error::new(ErrorCode::Path, message))
+            };
+            let mut folders: HashMap<OsString, &Path> = HashMap::new();
             for entry in &entries {
                 let path = entry.path.as_path();
                 if let Some(other) = names.insert(folded(path), path) {
-                    let message = format!(
-                        "the system there does not tell {} from {}, so only one of them could be \
-                         there",
-                        tree::shown(other),
-                        tree::shown(path)
-                    );
-                    return Err(Error::new(ErrorCode::Path, message));
+                    return same(other, path);
+                }
+                for folder in path.ancestors().skip(1) {
+                    match folders.insert(folded(folder), folder) {
+                        Some(other) if other == folder => break,
+                        // Two folders become one, which loses no file.
+                        Some(other) if cfg!(windows) => return same(other, folder),
+                        _ => {}
+                    }
+                }
+            }
+            for (name, path) in &names {
+                if let Some(folder) = folders.get(name) {
+                    return same(path, folder);
                 }
             }
         }
@@ -312,7 +336,9 @@ impl Destination {
             };
             match &now {
                 Now::Missing => plan.wanted.push(index as u32),
-                Now::There(what, _) if what.is_same(&entry.what) => {
+                Now::There(what, _)
+                    if what.is_same(&entry.what) && self.is_right_kind(&entries, entry) =>
+                {
                     // Windows has nothing to say about who may run it.
                     match *what == entry.what || cfg!(windows) {
                         true => plan.unchanged += 1,
@@ -588,23 +614,41 @@ impl Destination {
 
     #[cfg(windows)]
     fn link(&self, plan: &Plan, path: &Path, target: &Path, staged: &Path) -> io::Result<()> {
-        use std::path::Component;
+        let is_directory = self.leads_to_directory(&plan.entries, path, target);
+        crate::windows::symlink(target, is_directory, staged)
+    }
 
-        // Links inside the directory are the only ones that get this far.
-        let mut leads_to = path.parent().unwrap_or(Path::new("")).to_owned();
-        for part in target.components() {
-            match part {
-                Component::ParentDir => drop(leads_to.pop()),
-                Component::Normal(name) => leads_to.push(name),
-                _ => {}
-            }
-        }
+    /// Whether a link is one to a directory, if it has to be. Windows has two kinds.
+    #[cfg(windows)]
+    fn is_right_kind(&self, entries: &[Entry], entry: &Entry) -> bool {
+        use std::os::windows::fs::FileTypeExt;
+
+        let What::Link { target } = &entry.what else {
+            return true;
+        };
+        let path = entry.path.as_path();
+        let now = self.root.join(path).symlink_metadata();
+        now.is_ok_and(|now| {
+            now.file_type().is_symlink_dir()
+                == self.leads_to_directory(entries, path, target.as_path())
+        })
+    }
+
+    #[cfg(unix)]
+    fn is_right_kind(&self, _: &[Entry], _: &Entry) -> bool {
+        true
+    }
+
+    /// Whether there is going to be a directory where a link leads to. Only links
+    /// inside the directory get this far.
+    #[cfg(windows)]
+    fn leads_to_directory(&self, entries: &[Entry], path: &Path, target: &Path) -> bool {
+        let end = tree::follow(entries, path, target);
         let is_below = |entry: &Entry| {
-            let rest = entry.path.as_path().strip_prefix(&leads_to);
+            let rest = entry.path.as_path().strip_prefix(&end);
             rest.is_ok_and(|rest| !rest.as_os_str().is_empty())
         };
-        let is_directory = plan.entries.iter().any(is_below) || self.root.join(&leads_to).is_dir();
-        crate::windows::symlink(target, is_directory, staged)
+        entries.iter().any(is_below) || self.root.join(&end).is_dir()
     }
 
     /// Windows refuses to replace or delete a file that is in use, such as a
@@ -615,11 +659,12 @@ impl Destination {
             let is_file = matches!(now, Now::There(..));
             is_file.then(|| plan.entries[*index].path.as_path())
         });
-        let deleted = plan.doomed.iter().map(|(path, _)| path.as_path());
-        let mut all: Vec<&Path> = replaced.chain(deleted).collect();
-        all.sort_unstable();
-        let is_used = |path: &&Path| crate::windows::check_free(&self.root.join(path)).is_err();
-        let used: Vec<&Path> = all.into_iter().filter(is_used).collect();
+        let deleted = plan.delete.iter().map(Text::as_path);
+        let renamed = plan.renames.iter().map(|(old, _)| old.as_path());
+        let mut used: Vec<&Path> = replaced.chain(deleted).chain(renamed).collect();
+        used.sort_unstable();
+        used.dedup();
+        crate::windows::keep_busy(&mut used, |path| self.root.join(path));
         if used.is_empty() {
             return Ok(());
         }
@@ -788,9 +833,11 @@ use crate::windows::remove_file;
 /// Refuses what Windows would write somewhere else, or not at all.
 #[cfg(windows)]
 fn check_names(entries: &[Entry]) -> Result<(), Error> {
-    let problem = |entry: &Entry| {
-        let mut parts = entry.path.as_path().iter();
-        parts.find_map(crate::windows::problem_of)
+    let problem = |entry: &Entry| match entry.path.0.to_str() {
+        Some(path) => path
+            .split('/')
+            .find_map(|part| crate::windows::problem_of(part.as_ref())),
+        None => Some("is no text"),
     };
     let odd = |entry: &&Entry| problem(entry).is_some();
     let odd: Vec<&Entry> = entries.iter().filter(odd).collect();

@@ -110,6 +110,8 @@ printf '#!/usr/bin/env python3\nimport sys, json; print(json.dumps(sys.argv[1:])
 call run -n win --script s -- 'x y'; is "a script of Python" 7 "$code"; has "its arguments" '["x y"]' "$out"
 printf 'echo "sh $1"; exit 8\n' > s.sh
 call run -n win --script s.sh -- 'x y'; is "a script of sh" 8 "$code"; has "its argument" "sh x y" "$out"
+printf '#!/usr/bin/env python3\nprint("python")\n' > first.ps1
+call run -n win --script first.ps1; has "the first line counts first" python "$out"
 call run -n win --script - < s.sh; is "a script from the input" 8 "$code"
 
 title "jobs that outlive the connection"
@@ -135,8 +137,11 @@ call status win; has "the service goes on" "web #" "$out"
 call forward -n win 0:8099; is "a forward" 0 "$code"; echo "$out"
 port=$(echo "$out" | grep -o '127.0.0.1:[0-9]*' | head -1)
 has "through the forward" "Directory listing" "$(curl -s --max-time 10 "http://$port/")"
+call stop win:web >/dev/null
+curl -s --max-time 10 "http://$port/" >/dev/null
+sleep 1; call forward --list; has "a service that is gone" "refused" "$out"; echo "$out"
 limited forward --stop --all >/dev/null
-call forward -n win 0:9; echo "$out"; limited forward --stop --all >/dev/null
+call forward -n win 0:9; has "a port without a service" "cannot connect" "$out"; echo "$out"; limited forward --stop --all >/dev/null
 
 title "a network that breaks"
 mkdir gate
@@ -243,19 +248,32 @@ echo four > src/b; echo five > src/c
 call push . win:proj; is "a conflict" 125 "$code"; has "its file" "src/b" "$out"
 call run -n win -C proj --shell 'dir /b src'; hasnt "nothing was written" "c" "$(echo "$out" | tail -n +2)"
 call push . win:proj --force; is "with --force" 0 "$code"
-for name in aux.c 'a:b' 'dot.' 'q?' 'NUL'; do
+for name in aux.c 'a:b' 'C:c' 'a\b' '..\..\out' 'dot.' 'q?' 'NUL'; do
     echo x > "$name"
     call push . win:proj; is "the name $name" 125 "$code"; has "says so" "Windows" "$out"
+    call push "./$name" 'win:proj\'; is "alone too" 125 "$code"; has "says so" "Windows" "$out"
     rm "$name"
 done
 echo "$out"
 echo A > Case; echo a > case
 call push . win:proj; is "two names that are one there" 125 "$code"; echo "$out"
 rm Case case
+echo A > BUILD; mkdir build; echo b > build/b
+call push . win:proj; is "a file and a folder that are one there" 125 "$code"; echo "$out"
+call push . win:proj --force; is "also with --force" 125 "$code"
+rm -r BUILD build
 ln -s src link; ln -s lf file-link
 call push . win:proj; is "links" 0 "$code"; echo "$out"
 call run -n win -C proj --shell 'type link\b & type file-link'; has "a link to a directory" four "$out"
 rm link file-link
+mkdir -p Kit/Versions/A/Headers; echo h > Kit/Versions/A/Headers/h
+ln -s A Kit/Versions/Current; ln -s Versions/Current/Headers Kit/Headers
+call push . win:proj; is "a link through a link" 0 "$code"
+call run -n win -C proj --shell 'type Kit\Headers\h'; has "leads to a directory" h "$out"
+call push . win:proj; has "and stays" "sent 0 files" "$out"
+rm -r Kit
+there 'New-Item -ItemType Directory ~/away, ~/linked -Force | Out-Null; New-Item -ItemType Junction ~/linked/j -Target ~/away -Force | Out-Null'
+call pull win:linked ../linked; is "a link that leads out is not pulled" 125 "$code"; echo "$out"
 limited push . win:proj >/dev/null 2>&1
 limited run -n win -C proj --shell 'copy %SystemRoot%\System32\ping.exe tool.exe' >/dev/null
 limited pull win:proj/tool.exe ../tool.exe >/dev/null; is "a program arrives whole" MZ "$(head -c 2 ../tool.exe)"
@@ -266,6 +284,11 @@ call push . win:proj; is "a program that runs" 125 "$code"; has "is in use" "in 
 call run -n win -C proj --shell 'dir /b src'; hasnt "nothing was written then" "d" "$(echo "$out" | tail -n +2)"
 limited stop win:ping >/dev/null
 call push . win:proj; is "once it has ended" 0 "$code"
+there '1..40 | % { Set-Content ~/proj/read-$_ x; (Get-Item ~/proj/read-$_).IsReadOnly = $true }'
+for ((n = 1; n <= 40; n++)); do echo y > read-$n; done
+s=$(date +%s); call push . win:proj --force; is "files that cannot be changed" 125 "$code"
+[ $(($(date +%s) - s)) -lt 5 ] && ok "says so at once" || bad "says so at once" "$(($(date +%s) - s))s"
+there 'Remove-Item ~/proj/read-* -Force'; rm read-*
 mkdir ../back; chmod +x run.sh; cp -p run.sh ../back/
 call pull win:proj ../back; is "pull" 0 "$code"; echo "$out"
 is "the same content" "" "$(diff -r -x .git -x target -x mine . ../back)"

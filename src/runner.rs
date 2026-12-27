@@ -233,6 +233,9 @@ fn push(request: &Push, to: &Sender, from: &mut Receiver) -> Result<Pushed, Erro
     let given = files::expand(request.dir.as_ref(), &home, &workdir);
     let mut given = sync::real_path(&given)?;
     if let Some(name) = &request.file {
+        // It would lead somewhere else.
+        #[cfg(windows)]
+        crate::windows::check_name(name.as_ref())?;
         if given.is_dir() || request.dir.ends_with(std::path::is_separator) {
             given.push(name);
         }
@@ -322,6 +325,9 @@ fn pull(request: &Pull, to: &Sender, from: &mut Receiver) -> Result<(), Error> {
         }
     };
     let (entries, notes) = tree::scan(&root, paths, None)?;
+    // The other side cannot tell `C:` from a name.
+    #[cfg(windows)]
+    tree::check_links(&entries)?;
     if !is_directory && entries.is_empty() {
         let message = format!("{} is neither a file nor a directory", tree::shown(&path));
         return Err(Error::new(ErrorCode::Path, message));

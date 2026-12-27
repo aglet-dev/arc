@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::files::{self, RUNNERS};
-use crate::installed::{INSTALL, INSTALLED};
+use crate::installed::{INSTALL, INSTALLED, NEW};
 use crate::model::{Error, ErrorCode, VERSION, printable};
 use crate::transport::{End, Reuse, Ssh};
 
@@ -249,7 +249,7 @@ pub fn install(ssh: &Ssh, platform: Platform, given: Option<&Path>) -> Result<()
     let version = version();
     let (command, input) = match platform.is_windows() {
         true => {
-            let file = format!("new-{}.exe", files::unique());
+            let file = format!("{NEW}{}.exe", files::unique());
             let command = powershell(&install_on_windows(&version, &sum, &file));
             (command, archive(&file, &program))
         }

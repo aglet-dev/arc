@@ -447,6 +447,7 @@ impl Keeper {
         if let Ok(0) = has_answered {
             // Perhaps nothing listens there any more.
             *self.address.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            self.address(&target)?;
         }
         match has_answered {
             Ok(0) if end.said.to_lowercase().contains("forwarding") => Err(format!(

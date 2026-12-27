@@ -13,6 +13,7 @@ use std::ptr::null_mut;
 use std::thread;
 use std::time::Duration;
 
+use crate::model::{Error, ErrorCode, printable_name};
 use ash::text::Text;
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_PRIVILEGE_NOT_HELD, ERROR_SHARING_VIOLATION,
@@ -84,6 +85,18 @@ pub fn plain(path: PathBuf) -> PathBuf {
     }
 }
 
+/// The same for any path, only to compare it.
+pub fn without_prefix(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_owned();
+    };
+    match (text.strip_prefix(r"\\?\UNC\"), text.strip_prefix(r"\\?\")) {
+        (Some(rest), _) => format!(r"\\{rest}").into(),
+        (_, Some(rest)) => rest.into(),
+        _ => path.to_owned(),
+    }
+}
+
 /// Paths are sent with `/`, which no name can have here.
 pub fn portable(path: &Path) -> Text {
     match path.to_str() {
@@ -114,6 +127,15 @@ pub fn problem_of(name: &OsStr) -> Option<&'static str> {
         matches!(number.next(), Some('0'..='9' | '¹' | '²' | '³')) && number.next().is_none()
     };
     (DEVICES.contains(&&*stem) || is_port(&stem)).then_some("is the name of a device")
+}
+
+pub fn check_name(name: &OsStr) -> Result<(), Error> {
+    let Some(problem) = problem_of(name) else {
+        return Ok(());
+    };
+    let name = printable_name(&name.to_string_lossy());
+    let message = format!("Windows cannot have anything with the name '{name}', which {problem}");
+    Err(Error::new(ErrorCode::Path, message))
 }
 
 // ----- Files -----
@@ -160,14 +182,34 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
 
 /// Whether a file can be replaced or deleted now. A program that runs cannot be,
 /// nor what somebody has open and does not share.
-pub fn check_free(path: &Path) -> io::Result<()> {
+fn check_free(path: &Path) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.access_mode(FILE_WRITE_DATA | DELETE);
     options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS);
-    match patiently(|| options.open(path)) {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+    match options.open(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Keeps those files that nobody can replace or delete, also not a moment later.
+pub fn keep_busy<T: Copy>(files: &mut Vec<T>, whole: impl Fn(T) -> PathBuf) {
+    for index in 0..TRIES {
+        let mut can_wait = false;
+        files.retain(|file| match check_free(&whole(*file)) {
+            Ok(()) => false,
+            Err(error) => {
+                let is_locked = whole(*file)
+                    .symlink_metadata()
+                    .is_ok_and(|now| now.permissions().readonly());
+                can_wait |= is_in_use(&error) && !is_locked;
+                true
+            }
+        });
+        if !can_wait || index + 1 == TRIES {
+            return;
+        }
+        thread::sleep(PAUSE);
     }
 }
 

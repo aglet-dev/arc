@@ -44,7 +44,8 @@ one, such as a second worktree or another machine, stops with exit code 125 if i
 there, and names where the files came from. Otherwise the next `arc run` of the other agent would test
 your code.
 
-- **Push into a place of your own instead**, such as `linux:api-fix`, and use `-C api-fix` from then on.
+- **Push into a place of your own instead**, such as `linux:api-fix`, and run your commands there:
+  `arc run -n linux -C api-fix -- cargo test`.
 - Use `--force` only if nobody needs the earlier files: the other directory is gone, was renamed, or is
   yours too. From then on the place is yours, and a push from the other side stops.
 - If the files are the same, nothing is written, and the place stays with the earlier one.

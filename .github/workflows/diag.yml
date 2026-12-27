@@ -26,11 +26,4 @@ jobs:
           wsl -d box -- cp tools/diag.sh /root/
       - shell: powershell
         run: |
-          $job = Start-Process wsl -ArgumentList '-d box -- sh /root/diag.sh' -NoNewWindow -PassThru
-          foreach ($n in 1..14) {
-            Start-Sleep 5
-            Write-Output "--- windows after $($n*5)s"
-            Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'powershell|cmd|arc|new-|sshd|bash' -and $_.ProcessId -ne $PID } |
-              ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name) cpu=$([int]($_.UserModeTime/1e4)) read=$($_.ReadTransferCount) wrote=$($_.WriteTransferCount) $("$($_.CommandLine)".Substring(0, [Math]::Min(110, "$($_.CommandLine)".Length)))" }
-            Get-ChildItem ~\.local\share\arc -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Length) $($_.FullName)" }
-          }
+          wsl -d box -- sh /root/diag.sh

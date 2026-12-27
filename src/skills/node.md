@@ -38,6 +38,7 @@ The second argument is what `ssh` is given. Ports, keys, jump hosts and the like
 
 ## A node with Windows
 
+- Windows Server 2025 only lets administrators and the members of its group `OpenSSH Users` log in.
 - `arc run --shell` is `cmd /C` there. For PowerShell, use `arc run --script FILE.ps1`, or
   `arc run -n NODE -- powershell -NoProfile -Command '...'`.
 - Write paths with `/`, or put those with `\` into quotes, so that your own shell leaves them alone.

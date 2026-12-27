@@ -98,16 +98,15 @@ fn version() -> String {
 /// nothing in it needs quotes.
 ///
 /// On Windows, `cmd` does not know it, but a login begins in the home directory.
-/// The rest is written so that `cmd`, both kinds of PowerShell and the shell of Git
-/// end up with the same: that one takes a single `/` for a folder, and a single
-/// `\\` away, and the others do not mind two of them.
+/// The shell of Git only leaves one of four `\`, and the others and Windows itself
+/// do not mind four of them.
 pub fn runner_command(is_windows: bool, starts_jobs: bool) -> String {
     let jobs = if starts_jobs { " --jobs" } else { "" };
     let version = version();
     match is_windows {
         true => {
-            let folder = RUNNERS.replace('/', r"\\");
-            format!(r"cmd //c {folder}\\{version}\\arc.exe runner --stdio{jobs}")
+            let program = format!("{RUNNERS}/{version}/arc.exe").replace('/', r"\\\\");
+            format!("{program} runner --stdio{jobs}")
         }
         false => format!("~/{RUNNERS}/{version}/arc runner --stdio{jobs}"),
     }
@@ -423,11 +422,11 @@ mod tests {
         assert!(runner_command(false, true).chars().all(plain));
         let command = runner_command(true, true);
         assert!(
-            command.starts_with(r"cmd //c .local\\share\\arc\\"),
+            command.starts_with(r".local\\\\share\\\\arc\\\\"),
             "{command}"
         );
         assert!(
-            command.ends_with(r"\\arc.exe runner --stdio --jobs"),
+            command.ends_with(r"\\\\arc.exe runner --stdio --jobs"),
             "{command}"
         );
     }

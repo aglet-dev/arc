@@ -30,10 +30,12 @@ found:    $3"; fi; }
 has() { case $3 in *"$2"*) ok "$1" ;; *) bad "$1" "no '$2' in: $3" ;; esac; }
 hasnt() { case $3 in *"$2"*) bad "$1" "'$2' in: $3" ;; *) ok "$1" ;; esac; }
 # call WORD... sets `out` and `code`
-call() { code=0; out=$("$arc" "$@" 2>&1) || code=$?; }
+call() { code=0; out=$(limited "$@" 2>&1) || code=$?; }
+# Nothing here takes long, and nothing may wait for an input.
+limited() { timeout -k 5 100 "$arc" "$@"; }
 # there TEXT runs a text of PowerShell there without arc
 there() {
-    ssh -o BatchMode=yes "$admin" powershell -NoProfile -NonInteractive -OutputFormat Text \
+    timeout -k 5 60 ssh -n -o BatchMode=yes "$admin" powershell -NoProfile -NonInteractive -OutputFormat Text \
         -EncodedCommand "$(printf '$ProgressPreference="SilentlyContinue"\n%s' "$1" | iconv -t UTF-16LE | base64 -w0)" | tr -d '\r'
 }
 log_out() {
@@ -86,7 +88,7 @@ done
 call run -n win --shell 'echo 中文 日本語 é'; has "letters of cmd" "中文 日本語 é" "$out"
 call run -n win -- powershell -NoProfile -Command "'中文 日本語 é'"; has "letters of PowerShell" "中文 日本語 é" "$out"
 call run -n win -C no-such-folder -- whoami; is "a missing directory" 125 "$code"; echo "$out"
-"$arc" run -n win --shell 'mkdir "d r\漢"' >/dev/null
+limited run -n win --shell 'mkdir "d r\漢"' >/dev/null
 for dir in 'd r/漢' 'd r\漢' '~/d r/漢'; do
     call run -n win -C "$dir" --shell cd; has "the directory $dir" 'd r\漢' "$out"
 done
@@ -108,12 +110,12 @@ JOB='import time
 for n in range(8): print("line", n, flush=True); time.sleep(1)
 raise SystemExit(9)'
 for way in KILL TERM; do
-    "$arc" run -n win --json -- python -c "$JOB" > "out-$way" 2>&1 &
+    limited run -n win --json -- python -c "$JOB" > "out-$way" 2>&1 &
     pid=$!
     sleep 3
     kill -$way $pid; wait $pid 2>/dev/null
     log_out
-    run=$("$arc" status win --json | grep -o '"run":[0-9]*' | head -1 | cut -d: -f2)
+    run=$(limited status win --json | grep -o '"run":[0-9]*' | head -1 | cut -d: -f2)
     call wait "win#$run"; is "after SIG$way: exit code" 9 "$code"
     call log "win#$run"; has "after SIG$way: the whole log" "line 7" "$out"
 done
@@ -126,8 +128,8 @@ call status win; has "the service goes on" "web #" "$out"
 call forward -n win 0:8099; is "a forward" 0 "$code"; echo "$out"
 port=$(echo "$out" | grep -o '127.0.0.1:[0-9]*' | head -1)
 has "through the forward" "Directory listing" "$(curl -s --max-time 10 "http://$port/")"
-"$arc" forward --stop --all >/dev/null
-call forward -n win 0:9; echo "$out"; "$arc" forward --stop --all >/dev/null
+limited forward --stop --all >/dev/null
+call forward -n win 0:9; echo "$out"; limited forward --stop --all >/dev/null
 
 title "stop"
 TREE='import subprocess, sys, time
@@ -155,12 +157,12 @@ call push . win:proj; is "push" 0 "$code"; echo "$out"
 call push . win:proj; has "nothing the second time" "sent 0 files" "$out"
 call run -n win -C proj --shell 'type src\a & type "漢\é f"'; has "it is there" "two" "$out"
 call run -n win -C proj -- python -c "print(open('lf','rb').read())"; has "byte for byte" 'x\ny\n' "$out"
-is "a long path" deep "$("$arc" pull "win:proj/$long/$long/file" ../long >/dev/null 2>&1; cat ../long)"
-"$arc" run -n win -C proj --shell 'mkdir target & echo own> target\own & echo mine> mine' >/dev/null
+is "a long path" deep "$(limited pull "win:proj/$long/$long/file" ../long >/dev/null 2>&1; cat ../long)"
+limited run -n win -C proj --shell 'mkdir target & echo own> target\own & echo mine> mine' >/dev/null
 rm src/a; echo three > src/b
 call push . win:proj; has "what is gone here goes there" "deleted 1" "$out"
 call run -n win -C proj --shell 'dir /b /s /a-d'; hasnt "the deleted file" 'src\a' "$out"; has "the others stay" 'target\own' "$out"
-"$arc" run -n win -C proj --shell 'echo changed> src\b' >/dev/null
+limited run -n win -C proj --shell 'echo changed> src\b' >/dev/null
 echo four > src/b; echo five > src/c
 call push . win:proj; is "a conflict" 125 "$code"; has "its file" "src/b" "$out"
 call run -n win -C proj --shell 'dir /b src'; hasnt "nothing was written" "c" "$(echo "$out" | tail -n +2)"
@@ -178,15 +180,15 @@ ln -s src link; ln -s lf file-link
 call push . win:proj; is "links" 0 "$code"; echo "$out"
 call run -n win -C proj --shell 'type link\b & type file-link'; has "a link to a directory" four "$out"
 rm link file-link
-"$arc" push . win:proj >/dev/null 2>&1
-"$arc" run -n win -C proj --shell 'copy %SystemRoot%\System32\ping.exe tool.exe' >/dev/null
-"$arc" pull win:proj/tool.exe ../tool.exe >/dev/null; is "a program arrives whole" MZ "$(head -c 2 ../tool.exe)"
+limited push . win:proj >/dev/null 2>&1
+limited run -n win -C proj --shell 'copy %SystemRoot%\System32\ping.exe tool.exe' >/dev/null
+limited pull win:proj/tool.exe ../tool.exe >/dev/null; is "a program arrives whole" MZ "$(head -c 2 ../tool.exe)"
 cp ../tool.exe tool.exe; call push . win:proj; is "taken over" 0 "$code"
-"$arc" start win:ping -C proj -- .\\tool.exe -n 600 127.0.0.1 >/dev/null
+limited start win:ping -C proj -- .\\tool.exe -n 600 127.0.0.1 >/dev/null
 echo other >> tool.exe; echo six > src/d
 call push . win:proj; is "a program that runs" 125 "$code"; has "is in use" "in use" "$out"; echo "$out"
 call run -n win -C proj --shell 'dir /b src'; hasnt "nothing was written then" "d" "$(echo "$out" | tail -n +2)"
-"$arc" stop win:ping >/dev/null
+limited stop win:ping >/dev/null
 call push . win:proj; is "once it has ended" 0 "$code"
 mkdir ../back; chmod +x run.sh; cp -p run.sh ../back/
 call pull win:proj ../back; is "pull" 0 "$code"; echo "$out"
@@ -196,10 +198,10 @@ call push run.sh 'win:C:\one\two\'; is "a single file" 0 "$code"; echo "$out"
 call push src/b win:~/x/y.txt; is "a single file with a name" 0 "$code"; echo "$out"
 mkdir -p rs/src; printf '[package]\nname="t"\nversion="0.1.0"\nedition="2021"\n' > rs/Cargo.toml
 echo 'fn main(){println!("first")}' > rs/src/main.rs
-"$arc" push rs win:rs >/dev/null
+limited push rs win:rs >/dev/null
 call run -n win -C rs --detach-after 100s -- cargo run -q; has "a build" first "$out"
 echo 'fn main(){println!("second")}' > rs/src/main.rs; touch -d '2001-01-01' rs/src/main.rs
-"$arc" push rs win:rs >/dev/null
+limited push rs win:rs >/dev/null
 call run -n win -C rs --detach-after 100s -- cargo run -q; has "an older file is built again" second "$out"
 cd ..
 
@@ -207,11 +209,11 @@ title "variables"
 there '[Environment]::SetEnvironmentVariable("ARC_TRY", "new", "User")' >/dev/null
 call run -n win --shell 'echo [%ARC_TRY%]'; has "a new one without a restart of the server" "[new]" "$out"
 there '[Environment]::SetEnvironmentVariable("ARC_TRY", $null, "User")' >/dev/null
-"$arc" run -n win -- python -c "open('e.env','w').write('SECRET=abcdef123456\n')" >/dev/null
+limited run -n win -- python -c "open('e.env','w').write('SECRET=abcdef123456\n')" >/dev/null
 call run -n win --env-file e.env --shell 'echo %SECRET%'; has "a secret is hidden" "***" "$out"
 
 title "another build while a job runs"
-"$arc" start win:old -- python -c "import time; time.sleep(600)" >/dev/null
+limited start win:old -- python -c "import time; time.sleep(600)" >/dev/null
 call node refresh win --runner-binary "$runner"; is "the same program again" 0 "$code"; echo "$out"
 call stop win:old; is "the old job can be stopped" 0 "$code"
 
@@ -220,7 +222,7 @@ if [ -n "$user" ]; then
     call node add box "$user" --runner-binary "$runner"; is "node add" 0 "$code"; echo "$out"
     call run -n box --detach-after 0 --shell 'ping -n 5 127.0.0.1 >nul & echo done & exit /b 4'
     log_out
-    call wait "box#$("$arc" status box --json | grep -o '"run":[0-9]*' | head -1 | cut -d: -f2)"
+    call wait "box#$(limited status box --json | grep -o '"run":[0-9]*' | head -1 | cut -d: -f2)"
     is "a job outlives the connection" 4 "$code"; has "its output" "done" "$out"
     call push p/src box:src; is "push" 0 "$code"
     ln -s b p/src/l; call push p/src box:src; echo "a link: $code $out"; rm p/src/l
@@ -230,12 +232,12 @@ fi
 
 title "times"
 for _ in 1 2 3; do
-    log_out; s=$(date +%s%N); "$arc" run -n win --shell 'exit 0' >/dev/null; e=$(date +%s%N); echo "first call $(((e - s) / 1000000))ms"
-    s=$(date +%s%N); "$arc" run -n win --shell 'exit 0' >/dev/null; e=$(date +%s%N); echo "next call $(((e - s) / 1000000))ms"
+    log_out; s=$(date +%s%N); limited run -n win --shell 'exit 0' >/dev/null; e=$(date +%s%N); echo "first call $(((e - s) / 1000000))ms"
+    s=$(date +%s%N); limited run -n win --shell 'exit 0' >/dev/null; e=$(date +%s%N); echo "next call $(((e - s) / 1000000))ms"
 done
 head -c 60000000 /dev/urandom > big
-s=$(date +%s%N); "$arc" push big win:big; e=$(date +%s%N); echo "60 MB there $(((e - s) / 1000000))ms"
-s=$(date +%s%N); "$arc" pull win:big back.big; e=$(date +%s%N); echo "60 MB back $(((e - s) / 1000000))ms"
+s=$(date +%s%N); limited push big win:big; e=$(date +%s%N); echo "60 MB there $(((e - s) / 1000000))ms"
+s=$(date +%s%N); limited pull win:big back.big; e=$(date +%s%N); echo "60 MB back $(((e - s) / 1000000))ms"
 cmp big back.big && ok "a large file" || bad "a large file"
 
 echo

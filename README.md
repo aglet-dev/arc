@@ -129,7 +129,7 @@ Such an address is a credential by itself. Limit who can use it, with `--allow` 
 ## Windows
 
 ```sh
-arc node add win lin@192.168.1.20
+arc node add win me@192.168.1.20
 arc run -n win -C api -- cargo test
 arc run -n win --script ./fix.ps1 -- first
 ```

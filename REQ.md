@@ -474,7 +474,7 @@ arc pull linux:api/target/release/app ./app
 Runner 支持 Windows `x86_64`（Windows 10 / Server 2019 及以后，系统自带的 OpenSSH Server）。Client 仍只支持 macOS 与 Linux；在 Windows 上直接运行 `arc.exe` 时说明这一点，以 `125` 退出。正文的规则同样适用，这里只列出差异。
 
 ```sh
-arc node add win lin@192.168.1.20
+arc node add win me@192.168.1.20
 arc run -n win -C api -- cargo test
 arc run -n win --script ./fix.ps1 -- first
 ```
@@ -538,6 +538,8 @@ arc run -n win --script ./fix.ps1 -- first
 * 以密钥登录 `sshd` 得到的会话没有用户的 Windows 凭据，因此访问网络共享、读取凭据管理器中保存的 Git 密码等会失败。这是 Windows 的规则，`arc` 不绕过。
 
 * 任务运行在没有桌面的会话中，不能显示窗口。
+
+* Windows Server 2025 默认只允许管理员与 `OpenSSH Users` 组的成员通过 SSH 登录。其他用户须先由管理员加入该组，`arc` 不代为修改。
 
 ## 4. 通信协议与安全设计
 

@@ -4,6 +4,7 @@
 use std::io::{self, BufReader, Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::process::ExitCode;
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -192,9 +193,19 @@ fn reach(host: &str, port: u16) -> Result<IpAddr, String> {
     let addresses = (host, port).to_socket_addrs();
     let addresses = addresses.map_err(|error| format!("there is no host '{host}': {error}"))?;
     let mut problem = format!("the host '{host}' has no address");
+    // All at once, since Windows takes two seconds to tell that nothing listens.
+    let (sender, answers) = mpsc::channel();
     for address in addresses {
-        match TcpStream::connect_timeout(&address, LIMIT) {
-            Ok(_) => return Ok(address.ip()),
+        let sender = sender.clone();
+        thread::spawn(move || {
+            let answer = TcpStream::connect_timeout(&address, LIMIT);
+            let _ = sender.send(answer.map(|_| address.ip()));
+        });
+    }
+    drop(sender);
+    for answer in answers {
+        match answer {
+            Ok(address) => return Ok(address),
             // Windows has many words for that.
             Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
                 problem = "Connection refused".to_owned();

@@ -139,7 +139,8 @@ port=$(echo "$out" | grep -o '127.0.0.1:[0-9]*' | head -1)
 has "through the forward" "Directory listing" "$(curl -s --max-time 10 "http://$port/")"
 call stop win:web >/dev/null
 curl -s --max-time 10 "http://$port/" >/dev/null
-sleep 1; call forward --list; has "a service that is gone" "refused" "$out"; echo "$out"
+for _ in {1..20}; do sleep 0.5; call forward --list; [[ $out == *refused* ]] && break; done
+has "a service that is gone" "refused" "$out"; echo "$out"
 limited forward --stop --all >/dev/null
 call forward -n win 0:9; has "a port without a service" "cannot connect" "$out"; echo "$out"; limited forward --stop --all >/dev/null
 

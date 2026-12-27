@@ -13,7 +13,7 @@ KEY = os.path.expanduser(r"~\.ssh\id_ed25519")
 DATA = bytes(range(256)) * 1200 + b"\r\n\n\x1a\x00tail"
 
 
-def ssh(user, command, data=b"", limit=60, kill_after=None):
+def ssh(user, command, data=b"", limit=12, kill_after=None):
     args = [SSH, "-T", "-i", KEY, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
             f"{user}@localhost", command]
     start = time.time()
@@ -76,22 +76,9 @@ def echo(user, name, command):
 
 
 for user in sys.argv[2:]:
-    for shell, path in SHELLS.items():
-        set_shell(path)
-        print(f"== {user} with {shell}", flush=True)
-        show("first question", ssh(user, "echo arc-system-begin; uname -s; uname -m; echo arc-system-end"))
-        show("install", ssh(user, encoded(INSTALL), PROBE))
-        w = r".local\share\arc\0\probe.exe"
-        u = ".local/share/arc/0/probe.exe"
-        show("info", ssh(user, f"{w} info"))
-        echo(user, "back", f"{w} echo")
-        echo(user, "tilde", f"~/{u} echo")
-        echo(user, "tilde back", f"~\\{w} echo")
-        echo(user, "slash", f"{u} echo")
-        echo(user, "cmd /c", f"cmd /c {w} echo")
-        echo(user, "Start-Process", f"Start-Process -NoNewWindow -Wait {w} echo")
-        echo(user, "encoded Start-Process", encoded(f"Start-Process -NoNewWindow -Wait {w} echo"))
     set_shell(None)
+    w = r".local\share\arc\0\probe.exe"
+    show("install", ssh(user, encoded(INSTALL), PROBE, 60))
     print(f"== {user}: what stays", flush=True)
     out = ssh(user, "echo %USERPROFILE%")[1].decode().strip()
     for way in ["plain", "breakaway", "quiet", "cim"]:
@@ -110,3 +97,18 @@ for user in sys.argv[2:]:
         first = open(mark).read()
         time.sleep(0.6)
         print(f"    alive={first != open(mark).read()} after {pause}s more", flush=True)
+    for shell, path in SHELLS.items():
+        set_shell(path)
+        print(f"== {user} with {shell}", flush=True)
+        show("first question", ssh(user, "echo arc-system-begin; uname -s; uname -m; echo arc-system-end"))
+        show("install", ssh(user, encoded(INSTALL), PROBE, 60))
+        w = r".local\share\arc\0\probe.exe"
+        u = ".local/share/arc/0/probe.exe"
+        show("info", ssh(user, f"{w} info"))
+        echo(user, "back", f"{w} echo")
+        echo(user, "tilde", f"~/{u} echo")
+        echo(user, "tilde back", f"~\\{w} echo")
+        echo(user, "slash", f"{u} echo")
+        echo(user, "cmd /c", f"cmd /c {w} echo")
+        echo(user, "Start-Process", f"Start-Process -NoNewWindow -Wait {w} echo")
+        echo(user, "encoded Start-Process", encoded(f"Start-Process -NoNewWindow -Wait {w} echo"))

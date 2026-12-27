@@ -52,7 +52,7 @@ reads nor changes the settings of the old one.
 On a Mac with Apple silicon:
 
 ```sh
-version=0.2.0
+version=0.3.0
 target=aarch64-apple-darwin
 url=https://github.com/aglet-dev/arc/releases/download/v$version
 curl -fLO "$url/arc-$version-$target.tar.gz"
@@ -77,7 +77,7 @@ used a browser, macOS refuses to open it until you remove the mark, after a look
 Or build it, which takes [Rust](https://rustup.rs) and a C compiler:
 
 ```sh
-git clone --recurse-submodules --branch v0.2.0 https://github.com/aglet-dev/arc
+git clone --recurse-submodules --branch v0.3.0 https://github.com/aglet-dev/arc
 cd arc
 cargo build --release --bin arc
 ```

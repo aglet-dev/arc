@@ -104,7 +104,8 @@ jobs:
             if otool -L "$arc" | tail -n +2 | grep -vE '^\s+(/usr/lib/|/System/)'; then exit 1; fi
           elif [ "$RUNNER_OS" = Windows ]; then
             # Nothing that has to be installed first.
-            objdump -p "$arc" | grep 'DLL Name' | tee /dev/stderr > needs
+            objdump -p "$arc" | grep 'DLL Name' > needs
+            cat needs
             if grep -iE 'vcruntime|msvcp|api-ms-win-crt|ucrtbase' needs; then exit 1; fi
           else
             file "$arc" | tee /dev/stderr | grep -qE 'static(ally|-pie) linked'

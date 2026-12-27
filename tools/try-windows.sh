@@ -12,6 +12,7 @@ runner=$2
 admin=$3
 user=${4:-}
 export ARC_SESSION=try-$$
+tools=$(cd "$(dirname "$0")" && pwd)
 here=$(mktemp -d)
 cd "$here" || exit 1
 failed=()
@@ -130,6 +131,75 @@ port=$(echo "$out" | grep -o '127.0.0.1:[0-9]*' | head -1)
 has "through the forward" "Directory listing" "$(curl -s --max-time 10 "http://$port/")"
 limited forward --stop --all >/dev/null
 call forward -n win 0:9; echo "$out"; limited forward --stop --all >/dev/null
+
+title "a network that breaks"
+mkdir gate
+python3 "$tools/gate.py" 2299 22 gate & gate=$!
+trap 'kill $gate' EXIT
+gate() { rm -f gate/done; echo "$1" > gate/next; mv gate/next gate/do; until [ -e gate/done ]; do sleep 0.01; done; }
+sleep 1
+ssh-keyscan -p 2299 localhost >> ~/.ssh/known_hosts 2>/dev/null
+call node add net "ssh://$admin:2299" --runner-binary "$runner"; is "node add" 0 "$code"; echo "$out"
+begun() { there "Get-Content ~/$1 -ErrorAction SilentlyContinue | Measure-Object -Line | % Lines"; }
+LONG='import sys,time
+open("begun","a").write("x\n")
+for n in range(6): time.sleep(1); print("step", n, flush=True)
+sys.exit(3)'
+for way in cut close freeze; do
+    there 'Remove-Item ~/begun -ErrorAction SilentlyContinue'
+    limited run -n net -- python -c "$LONG" > out 2>&1 &
+    pid=$!
+    sleep 4
+    gate $way
+    code=0; wait $pid || code=$?; out=$(cat out)
+    if [ $way = cut ]; then is "$way: connects anew" 3 "$code"; has "$way: all of the output" "step 5" "$out"
+    else is "$way: tells that the job goes on" 75 "$code"; has "$way: says so" "connection lost" "$out"; fi
+    gate open
+    run=$(limited status net --json | grep -o '"run":[0-9]*' | head -1 | cut -d: -f2)
+    call wait "net#$run"; is "$way: the exit code" 3 "$code"; has "$way: the whole log" "step 5" "$out"
+    is "$way: it has run once" 1 "$(begun begun)"
+done
+gate cut
+s=$(date +%s%N); limited run -n net -- cmd /c exit 0 >/dev/null; whole=$((($(date +%s%N) - s) / 1000000))
+count=20; lost=0
+for ((n = 0; n < count; n++)); do
+    limited run -n net --shell "echo x>> once-$n" > out 2>&1 & pid=$!
+    sleep "$(awk "BEGIN { print $whole * (0.4 + 0.7 * $n / $count) / 1000 }")"
+    gate cut
+    code=0; wait $pid || code=$?
+    echo "$n $code" >> codes
+    [ $code = 125 ] && lost=$((lost + 1))
+done
+ran=$(there "0..$((count - 1)) | % { \"\$_ \" + @(Get-Content ~/once-\$_ -ErrorAction SilentlyContinue).Count }")
+is "at most once, at $count moments" "$(sed 's/ 0$/ 1/; s/ 125$/ 0/' codes)" "$ran"
+echo "$lost of $count never began"
+for point in before registered started noted told; do
+    there "Set-Content ~/.local/state/arc/kill-at $point -NoNewline -Encoding ascii"
+    call run -n win --shell "echo x>> at-$point& echo done"
+    if [ "$(there 'Test-Path ~/.local/state/arc/kill-at')" = True ]; then
+        echo "this build does not end itself, so this is not tried"
+        there 'Remove-Item ~/.local/state/arc/kill-at'
+        break
+    fi
+    case $point in registered) want='125 0' ;; *) want='0 1' ;; esac
+    is "a runner that is killed at '$point'" "$want" "$code $(there "@(Get-Content ~/at-$point -ErrorAction SilentlyContinue).Count")"
+done
+gate cut; before=$(cat gate/received)
+call run -n net -- python -c 'import sys
+for n in range(1000): print("%049d" % n)
+print("error: broken"); sys.exit(2)'
+gate cut; after=$(cat gate/received)
+is "a long output" 2 "$code"; has "its error" "error: broken" "$out"
+[ $((after - before)) -lt 20000 ] && ok "is shortened there ($((after - before)) bytes)" || bad "is shortened there" "$((after - before)) bytes"
+run=$(limited status net --json | grep -o '"run":[0-9]*' | head -1 | cut -d: -f2)
+call log "net#$run:1-50"; has "any line of it" "$(printf '%049d' 49)" "$out"
+
+title "two sessions"
+call start win:mine -- python -c 'import time; time.sleep(600)'
+ARC_SESSION=other-$$ limited start win:other -- python -c 'import time; time.sleep(600)' >/dev/null
+call stop win --all; is "stop --all" 0 "$code"
+out=$(ARC_SESSION=other-$$ limited status win 2>&1); has "leaves the others alone" "other #" "$out"
+ARC_SESSION=other-$$ limited stop win --all >/dev/null
 
 title "stop"
 TREE='import subprocess, sys, time

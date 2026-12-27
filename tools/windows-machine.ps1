@@ -36,9 +36,9 @@ if ($LASTEXITCODE) { throw 'there is no Linux' }
 $here = (wsl -d box -- pwd).Trim()
 @"
 set -e
-apk add --no-cache bash openssh-client-default git curl coreutils diffutils
+apk add --no-cache bash openssh-client-default git curl coreutils diffutils python3
 cp built/arc /usr/local/bin/arc
-cp built/arc.exe tools/try-windows.sh /root/
+cp built/arc.exe tools/try-windows.sh tools/gate.py /root/
 mkdir -p /root/.ssh
 cp '$((wsl -d box -- wslpath -a ($keys -replace '\\','/')).Trim())/id_ed25519' /root/.ssh/
 chmod 700 /root/.ssh /usr/local/bin/arc /root/try-windows.sh

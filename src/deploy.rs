@@ -190,7 +190,8 @@ fn powershell(script: &str) -> String {
          try{{\n{script}\n}}catch{{[Console]::Error.WriteLine($_);exit 1}}"
     );
     let units: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let options = "-NoProfile -NonInteractive -OutputFormat Text";
+    // It would read the input itself otherwise, which is for the script.
+    let options = "-NoProfile -NonInteractive -InputFormat None -OutputFormat Text";
     format!("powershell {options} -EncodedCommand {}", base64(&units))
 }
 
@@ -272,8 +273,8 @@ fn install_on_unix(version: &str, sum: &str) -> String {
     format!("sh -c '{script}'")
 }
 
-/// The ssh server there does not always tell when the input is over, so this
-/// counts the bytes.
+/// Nothing there tells for certain when the input is over, so this counts the
+/// bytes.
 fn install_on_windows(version: &str, sum: &str, size: usize) -> String {
     let folder = RUNNERS.replace('/', "\\");
     format!(

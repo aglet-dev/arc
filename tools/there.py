@@ -1,6 +1,14 @@
 """What runs on Windows: reads COUNT bytes in the given way."""
 import os, queue, sys, threading, time
 way, count = sys.argv[1], int(sys.argv[2])
+if way == "echo":
+    while piece := os.read(0, 65536): os.write(1, piece)
+    sys.exit()
+if way == "waiting":
+    threading.Thread(target=os.read, args=(0, 100), daemon=True).start()
+    time.sleep(0.3)
+    for _ in range(count // 50000): os.write(1, bytes(50000))
+    os._exit(0)
 if way == "ready":
     os.write(1, b"R")
 if way == "late":

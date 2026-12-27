@@ -27,7 +27,7 @@ jobs:
           copy tools\there.py C:\there.py
       - shell: powershell
         run: |
-          'from Windows'
+          'from Windows and'
           python tools\here.py "$env:USERNAME@localhost" 'C:\\\\there.py' ssh -i "$env:TEMP\keys\id_ed25519" -o StrictHostKeyChecking=accept-new
           'from Linux'
           wsl -d box -- sh /root/diag.sh

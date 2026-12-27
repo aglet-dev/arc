@@ -107,9 +107,13 @@ pub fn leave(is_scoped: bool) -> Result<String, Error> {
         .stderr(Stdio::piped());
     #[cfg(unix)]
     let child = command.spawn();
-    // As `ash` starts the supervisor of a job
+    // As `ash` starts the supervisor of a job. It must not get the streams of the
+    // connection, which would only end once it has ended.
     #[cfg(windows)]
-    let child = ash::process::spawn_apart(&mut command);
+    let child = {
+        ash::process::keep_streams_private();
+        ash::process::spawn_apart(&mut command)
+    };
     let mut child = child.map_err(|error| failed(error.to_string()))?;
     for _ in 0..1000 {
         if let Ok(Some(identity)) = files::load::<Identity>(&mark) {

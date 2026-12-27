@@ -18,6 +18,10 @@ icacls $admins /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-
 $password = ConvertTo-SecureString ('Aa1!' + [guid]::NewGuid()) -AsPlainText -Force
 New-LocalUser box -Password $password | Out-Null
 Add-LocalGroupMember -Group Users -Member box -ErrorAction SilentlyContinue
+# Here only the members of some groups may log in.
+if (-not (Get-LocalGroup 'OpenSSH Users' -ErrorAction SilentlyContinue)) { New-LocalGroup 'OpenSSH Users' | Out-Null }
+Add-LocalGroupMember -Group 'OpenSSH Users' -Member box
+Select-String -Path "$env:ProgramData\ssh\sshd_config" -Pattern '^\s*(Allow|Deny)' | ForEach-Object Line
 # The first process of a user makes the folder of that user.
 $login = New-Object System.Management.Automation.PSCredential('box', $password)
 Start-Process cmd -ArgumentList '/c exit' -Credential $login -WorkingDirectory C:\ -Wait

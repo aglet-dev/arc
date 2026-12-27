@@ -95,13 +95,22 @@ BIG = bytes(range(256)) * 80_000
 SUM = lambda data: f"{len(data)} {sum(data)}\n".encode()
 
 
+
+B1, B2 = "\\\\", "\\\\\\\\"
+FORMS = {
+    "two": B1.join([".local", "share", "arc", "0", "probe.exe"]),
+    "four": B2.join([".local", "share", "arc", "0", "probe.exe"]),
+    "dot, four": B2.join([".", ".local", "share", "arc", "0", "probe.exe"]),
+    "dot, slashes": "./.local/share/arc/0/probe.exe",
+    "cmd /d/c": "cmd /d/c " + B2.join([".local", "share", "arc", "0", "probe.exe"]),
+}
+
 for user in sys.argv[2:]:
     set_shell(None)
     w = r".local\share\arc\0\probe.exe"
     show("install", ssh(user, encoded(INSTALL), PROBE, 60))
-    print(f"== {user}: what stays", flush=True)
     out = ssh(user, "echo %USERPROFILE%")[1].decode().strip()
-    for way in ["plain", "breakaway", "quiet", "cim"]:
+    for way in ["plain", "breakaway"]:
         mark = f"{out}\\stay-{way}"
         show(way, ssh(user, f"{w} stay {way} {mark}"))
         time.sleep(2)
@@ -109,42 +118,18 @@ for user in sys.argv[2:]:
         time.sleep(1)
         second = open(mark).read() if os.path.exists(mark) else None
         print(f"    alive={first is not None and first != second}: {second}", flush=True)
-    # The runner itself, once the client is gone.
-    mark = f"{out}\\cut"
-    show("cut", ssh(user, f"{w} sleep {mark}", kill_after=3))
-    for pause in [0.5, 2, 10, 20]:
-        time.sleep(pause)
-        first = open(mark).read() if os.path.exists(mark) else None
-        time.sleep(0.6)
-        print(f"    alive={first is not None and first != open(mark).read()} after {pause}s more", flush=True)
-    show("end of input", ssh(user, encoded("[Console]::In.ReadToEnd().Length"), b"abc"))
-    show("end of input, cmd", ssh(user, "findstr x", b"xyz\r\n"))
     for shell, path in SHELLS.items():
         set_shell(path)
         print(f"== {user} with {shell}", flush=True)
-        show("first question", ssh(user, "echo arc-system-begin; uname -s; uname -m; echo arc-system-end"))
-        d = r".local\\share\\arc\\0\\probe.exe"
-        small = DATA[:3000]
-        transfer(user, "double backslashes", f"{d} echo", small, small)
-        transfer(user, "cmd //c", f"cmd //c {d} echo", small, small)
-        transfer(user, "tilde, no .exe", "~/.local/share/arc/0/probe echo", small, small)
-        transfer(user, "to it", f"cmd //c {d} sink {len(BIG)}", BIG, SUM(BIG))
-        transfer(user, "from it", f"cmd //c {d} source {len(BIG)}", b"", BIG)
-        transfer(user, "both ways", f"cmd //c {d} echo", DATA, DATA)
+        works = None
+        for name, form in FORMS.items():
+            code, answer, error, took = ssh(user, f"{form} echo", DATA[:3000], 5)
+            good = answer == DATA[:3000]
+            print(f"  {name:<14} {good} exit={code} {took:.2f}s {'' if good else (answer[:80], error[:120])}", flush=True)
+            if good:
+                works = works or form
+        if works:
+            transfer(user, "to it", f"{works} sink {len(BIG)}", BIG, SUM(BIG))
+            transfer(user, "from it", f"{works} source {len(BIG)}", b"", BIG)
+            transfer(user, "both ways", f"{works} echo", DATA, DATA)
     set_shell(None)
-    # A program that runs can be moved out of the way, but not replaced.
-    folder = f"{out}\\.local\\share\\arc\\0"
-    runs = subprocess.Popen([f"{folder}\\probe.exe", "sleep", f"{out}\\running"])
-    time.sleep(1)
-    for name, act in {
-        "delete": lambda: os.remove(f"{folder}\\probe.exe"),
-        "replace": lambda: (open(f"{folder}\\new", "wb").write(b"x"),
-                            os.replace(f"{folder}\\new", f"{folder}\\probe.exe")),
-        "move away": lambda: os.replace(f"{folder}\\probe.exe", f"{folder}\\old"),
-    }.items():
-        try:
-            act()
-            print(f"  {name}: works", flush=True)
-        except OSError as error:
-            print(f"  {name}: {error}", flush=True)
-    runs.kill()

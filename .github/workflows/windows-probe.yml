@@ -16,7 +16,7 @@ jobs:
       matrix:
         os: [windows-2022, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
       - run: cargo build --manifest-path tools/windows-probe/Cargo.toml
@@ -39,6 +39,10 @@ jobs:
           $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid()) -AsPlainText -Force
           New-LocalUser box -Password $password | Out-Null
           Add-LocalGroupMember -Group Users -Member box -ErrorAction SilentlyContinue
+          # Here only the members of some groups may log in.
+          if (-not (Get-LocalGroup 'OpenSSH Users' -ErrorAction SilentlyContinue)) { New-LocalGroup 'OpenSSH Users' | Out-Null }
+          Add-LocalGroupMember -Group 'OpenSSH Users' -Member box
+          Select-String -Path "$env:ProgramData\ssh\sshd_config" -Pattern '^\s*(Allow|Deny)' | ForEach-Object Line
           # The first process of a user makes its folder.
           $login = New-Object System.Management.Automation.PSCredential("box", $password)
           Start-Process cmd -ArgumentList "/c exit" -Credential $login -WorkingDirectory C:\ -Wait

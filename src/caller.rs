@@ -34,6 +34,12 @@ fn client() -> Result<String, Error> {
     Ok(id)
 }
 
+/// The Git worktree that this directory is in, or else the directory itself.
+pub fn top(dir: &Path) -> &Path {
+    let is_top = |dir: &&Path| dir.join(".git").exists();
+    dir.ancestors().find(is_top).unwrap_or(dir)
+}
+
 /// The same as for `ash`, so that both have one name for what an agent does.
 fn session(
     given: Option<&str>,
@@ -66,8 +72,7 @@ fn session(
         let message = "the current directory is gone";
         return Err(Error::new(ErrorCode::Directory, message));
     }
-    let is_top = |dir: &&Path| dir.join(".git").exists();
-    let top = dir.ancestors().find(is_top).unwrap_or(dir);
+    let top = top(dir);
     let name = top.file_name().unwrap_or_default().to_string_lossy();
     let is_allowed = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
     let name = name.chars().take(40);

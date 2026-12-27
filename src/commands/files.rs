@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use arc::caller::caller;
+use arc::caller::{self, caller};
 use arc::client::{Connection, How};
 use arc::files;
 use arc::model::{Error, ErrorCode, printable, printable_name};
@@ -78,6 +78,7 @@ pub fn push(context: &Context, args: PushArgs) -> Result<Response, Error> {
             client: caller.client,
             host: caller.host,
             path: from.to_string_lossy().into_owned(),
+            top: Some(caller::top(&root).to_string_lossy().into_owned()),
         },
         is_forced: args.force,
         is_dry_run: args.dry_run,

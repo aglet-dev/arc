@@ -37,7 +37,22 @@ pub struct Source {
     /// Stands for the machine.
     pub client: String,
     pub host: String,
+    /// The directory, or the single file.
     pub path: String,
+    /// The Git worktree that this belongs to. 0.2.0 and older do not know it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<String>,
+}
+
+impl Source {
+    /// Whether both are parts of one worktree.
+    fn is_beside(&self, other: &Self) -> bool {
+        (&self.client, self.top()) == (&other.client, other.top())
+    }
+
+    fn top(&self) -> &str {
+        self.top.as_ref().unwrap_or(&self.path)
+    }
 }
 
 /// What `arc` has written into a directory, in a file for each directory.
@@ -58,6 +73,20 @@ struct Mine {
     entry: Entry,
     /// As it was right after it was written.
     stamp: Option<Stamp>,
+    /// Where it came from, if it came by itself and not with its directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<Source>,
+}
+
+impl Mine {
+    /// Whether it came by itself, and from somewhere else than this directory.
+    fn is_foreign(&self, dir: &Source) -> bool {
+        self.source.as_ref().is_some_and(|own| {
+            let here = Path::new(&dir.path).join(self.entry.path.as_path());
+            let is_it = own.client == dir.client && here == Path::new(&own.path);
+            !is_it && !own.is_beside(dir)
+        })
+    }
 }
 
 /// How something stands in the directory now.
@@ -173,21 +202,61 @@ impl Destination {
         })
     }
 
-    /// The files that were written before and that are not among these.
-    pub fn others(&self, entries: &[Entry]) -> Vec<Text> {
+    /// The files that were written before and that are not among these. Without
+    /// `all`, those are left out that came by themselves from somewhere else: this
+    /// directory never had them, so nobody has deleted them there.
+    pub fn others(&self, entries: &[Entry], source: &Source, all: bool) -> Vec<Text> {
         let new: HashSet<&Text> = entries.iter().map(|entry| &entry.path).collect();
-        let known = self.written.files.iter().map(|mine| &mine.entry);
+        let known = self.written.files.iter();
+        let known = known.filter(|mine| all || !mine.is_foreign(source));
+        let known = known.map(|mine| &mine.entry);
         let known = known.chain(&self.written.pending).map(|entry| &entry.path);
         let others: BTreeSet<&Text> = known.filter(|path| !new.contains(path)).collect();
         others.into_iter().cloned().collect()
     }
 
-    /// The files of an earlier call that came from somewhere else, if there are
-    /// any and this is another place.
-    pub fn is_from_elsewhere(&self, source: &Source) -> Option<&Source> {
-        let before = self.written.source.as_ref()?;
-        let is_same = (&before.client, &before.path) == (&source.client, &source.path);
-        (!is_same).then_some(before)
+    /// Whose files these are, if an earlier push has brought them from somewhere
+    /// else, and what this plan would change of them, which can be nothing.
+    ///
+    /// Only a push of the same directory goes on with what that has written. A
+    /// single file was named on both sides, so there it is enough that it comes
+    /// from the same worktree.
+    pub fn of_another(&self, plan: &Plan, source: &Source, is_file: bool) -> Option<Another<'_>> {
+        let changes = plan.changes();
+        let before = self.written.source.as_ref();
+        if is_file {
+            let path = &plan.entries.first()?.path;
+            let mut files = self.written.files.iter();
+            let mine = files.find(|mine| mine.entry.path == *path);
+            if mine.is_none() && !self.written.pending.iter().any(|it| it.path == *path) {
+                return None;
+            }
+            let own = mine.and_then(|mine| mine.source.as_ref());
+            let before = own.or(before)?;
+            let there = match own {
+                Some(own) => PathBuf::from(&own.path),
+                None => Path::new(&before.path).join(path.as_path()),
+            };
+            let is_it = before.client == source.client && there == Path::new(&source.path);
+            let is_same = is_it || before.is_beside(source);
+            return (!is_same).then_some(Another { before, changes });
+        }
+        if let Some(before) = before
+            && (&before.client, &before.path) != (&source.client, &source.path)
+        {
+            return Some(Another { before, changes });
+        }
+        let changed: HashSet<&Text> = changes.iter().collect();
+        let foreign = self
+            .written
+            .files
+            .iter()
+            .filter(|mine| mine.is_foreign(source) && changed.contains(&mine.entry.path));
+        let foreign: Vec<&Mine> = foreign.collect();
+        Some(Another {
+            before: foreign.first()?.source.as_ref()?,
+            changes: foreign.iter().map(|mine| mine.entry.path.clone()).collect(),
+        })
     }
 
     fn now(&self, path: &Path, known: &HashMap<&Text, (Option<Stamp>, &What)>) -> io::Result<Now> {
@@ -420,6 +489,8 @@ impl Destination {
 
     /// Receives what the plan needs and puts everything into its place. After an
     /// error before that, the directory is as it was.
+    ///
+    /// With `keeps_others`, the source is only that of these files.
     pub fn write(
         &mut self,
         plan: &Plan,
@@ -456,6 +527,10 @@ impl Destination {
         // later call finds out which.
         let pending = plan.wanted.iter().map(|index| *index as usize);
         self.written.pending = pending.map(|index| plan.entries[index].clone()).collect();
+        if !keeps_others {
+            // Also if this ends half way, some of the files are from there now.
+            self.written.source = source.clone();
+        }
         self.written.schema = files::FORMAT;
         self.written.dir = self.root.to_string_lossy().into_owned();
         files::save(&self.list, &self.written)?;
@@ -609,20 +684,26 @@ impl Destination {
             Mine {
                 entry: entry.clone(),
                 stamp: path.symlink_metadata().ok().map(|now| Stamp::of(&now)),
+                source: source.clone().filter(|_| keeps_others),
             }
         };
         let mut files: Vec<Mine> = plan.entries.iter().map(mine).collect();
-        if keeps_others {
-            let new: HashSet<&Text> = plan.entries.iter().map(|entry| &entry.path).collect();
-            let others = self.written.files.iter();
-            let others = others.filter(|mine| !new.contains(&mine.entry.path));
-            files.extend(others.cloned());
-        }
+        let new: HashSet<&Text> = plan.entries.iter().map(|entry| &entry.path).collect();
+        let gone: HashSet<&Text> = plan.delete.iter().collect();
+        let others = self.written.files.iter().filter(|mine| {
+            let is_foreign = || source.as_ref().is_some_and(|dir| mine.is_foreign(dir));
+            let path = &mine.entry.path;
+            !new.contains(path) && (keeps_others || (is_foreign() && !gone.contains(path)))
+        });
+        files.extend(others.cloned());
         files.sort_unstable_by(|a, b| a.entry.path.cmp(&b.entry.path));
         self.written = Written {
             schema: files::FORMAT,
             dir: self.root.to_string_lossy().into_owned(),
-            source: source.or(self.written.source.take()),
+            source: match keeps_others {
+                true => self.written.source.take(),
+                false => source,
+            },
             files,
             pending: Vec::new(),
         };
@@ -645,6 +726,18 @@ impl Plan {
             && self.modes.is_empty()
             && self.delete.is_empty()
             && self.renames.is_empty()
+    }
+
+    /// Every file that would be another one afterwards, or gone, or new.
+    fn changes(&self) -> Vec<Text> {
+        let wanted = self.wanted.iter().map(|index| *index as usize);
+        let changed = wanted.chain(self.modes.iter().copied());
+        let changed = changed.map(|index| self.entries[index].path.clone());
+        let renamed = self.renames.iter();
+        let renamed = renamed.map(|(old, _)| Text(old.clone().into_os_string()));
+        let gone = self.delete.iter().cloned();
+        let all: BTreeSet<Text> = gone.chain(changed).chain(renamed).collect();
+        all.into_iter().collect()
     }
 
     /// What an error says about files that somebody else has changed.
@@ -675,6 +768,13 @@ impl Plan {
             bytes: self.bytes(),
         }
     }
+}
+
+/// Files that an earlier push has brought from somewhere else.
+pub struct Another<'a> {
+    pub before: &'a Source,
+    /// Those that this push would change, or add to them.
+    pub changes: Vec<Text>,
 }
 
 /// What a transfer has changed, or would change.

@@ -37,7 +37,8 @@ $ arc pull linux:api/target/release/app ./app
 **Status: early release.** Options and output may still change before 1.0. [REQ.md](REQ.md) (in
 Chinese) has the whole plan.
 
-It runs on macOS on Apple silicon and on Linux (x86_64 and aarch64), on both sides. It is the
+It runs on macOS on Apple silicon and on Linux (x86_64 and aarch64), on both sides. The other
+machine can also be a [Windows](#windows) (x86_64). It is the
 fourth tool of [aglet.dev](https://aglet.dev), after [ard](https://github.com/aglet-dev/ard)
 (read), [aed](https://github.com/aglet-dev/aed) (edit) and
 [ash](https://github.com/aglet-dev/ash) (run), whose rules for commands and output it shares.
@@ -51,7 +52,7 @@ reads nor changes the settings of the old one.
 On a Mac with Apple silicon:
 
 ```sh
-version=0.2.0
+version=0.3.0
 target=aarch64-apple-darwin
 url=https://github.com/aglet-dev/arc/releases/download/v$version
 curl -fLO "$url/arc-$version-$target.tar.gz"
@@ -76,7 +77,7 @@ used a browser, macOS refuses to open it until you remove the mark, after a look
 Or build it, which takes [Rust](https://rustup.rs) and a C compiler:
 
 ```sh
-git clone --recurse-submodules --branch v0.2.0 https://github.com/aglet-dev/arc
+git clone --recurse-submodules --branch v0.3.0 https://github.com/aglet-dev/arc
 cd arc
 cargo build --release --bin arc
 ```
@@ -125,6 +126,29 @@ Host home-box
 
 Such an address is a credential by itself. Limit who can use it, with `--allow` of `tailcat`.
 
+## Windows
+
+```sh
+arc node add win me@192.168.1.20
+arc run -n win -C api -- cargo test
+arc run -n win --script ./fix.ps1 -- first
+```
+
+A machine with Windows 10, Windows Server 2019 or later is a node like any other, as soon as you can
+log in to its own OpenSSH server with a key. It needs no administrator, no other settings and no
+certain login shell. `arc` itself is called on a Mac or on Linux: Windows only has the other side.
+
+- `--shell` runs `cmd /C`. For PowerShell, use `--script FILE.ps1`, or `-- powershell -Command ...`.
+- Variables are those that the user has at that moment, so a program that was just installed is found
+  without a restart of the server. Profiles of PowerShell are not read.
+- Exit codes outside 0 to 255 become 1, so that none of them looks like a success. The output and
+  `--json` have the real one.
+- A push stops before it writes anything if Windows cannot have one of the names, or if a program uses one
+  of the files.
+- **A login with a key has no password of Windows.** So shared folders of the network and passwords that
+  Windows keeps for the user, such as those of Git, are out of reach. That is a rule of Windows.
+- Nothing can open a window there.
+
 ## Running
 
 ```sh
@@ -167,7 +191,7 @@ the standard input.
 
 ```sh
 arc run -n linux -n gpu -C api -- cargo test
-arc run --tag gpu -- uname -a                 # a tag of `arc node add`, or linux, macos, x86_64 ...
+arc run --tag gpu -- uname -a       # a tag of `arc node add`, or linux, macos, windows, x86_64 ...
 arc run --all --skip-offline -- uptime
 ```
 

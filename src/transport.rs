@@ -66,6 +66,8 @@ pub enum Answers {
 pub struct Ssh {
     /// `user@host`, or a `Host` of `~/.ssh/config`.
     pub destination: String,
+    /// What the shell there takes for a path depends on that.
+    pub is_windows: bool,
 }
 
 impl Ssh {
@@ -81,6 +83,7 @@ impl Ssh {
         }
         Ok(Self {
             destination: destination.to_owned(),
+            is_windows: false,
         })
     }
 

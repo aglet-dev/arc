@@ -49,7 +49,11 @@ impl Node {
     }
 
     pub fn ssh(&self) -> Result<Ssh, Error> {
-        Ssh::new(&self.ssh)
+        let ssh = Ssh::new(&self.ssh)?;
+        Ok(Ssh {
+            is_windows: self.platform.is_windows(),
+            ..ssh
+        })
     }
 
     pub fn workdir(&self) -> &str {

@@ -1,24 +1,60 @@
+#[cfg(unix)]
 mod cli;
+#[cfg(unix)]
 mod commands;
+#[cfg(unix)]
 mod skills;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use arc::model::{Envelope, Error, exit};
-use arc::{deploy, forward, remote_env, runner, survival};
+use arc::model::exit;
+#[cfg(unix)]
+use arc::model::{Envelope, Error};
+#[cfg(unix)]
+use arc::{forward, remote_env};
+use arc::{installed, runner, survival};
+#[cfg(unix)]
 use clap::error::ErrorKind;
+#[cfg(unix)]
 use clap::{Command, FromArgMatches};
+#[cfg(unix)]
 use cli::{Cli, Subcommand};
+#[cfg(unix)]
 use commands::{Context, Response};
 
 fn main() -> ExitCode {
     // This may be the process that looks after a job.
     ash::embed::init();
-    let mut args: Vec<OsString> = std::env::args_os().collect();
-    if let Some(code) = hidden(&args) {
-        return code;
+    let args: Vec<OsString> = std::env::args_os().collect();
+    match hidden(&args) {
+        Some(code) => code,
+        None => call(args),
     }
+}
+
+/// Windows only has the side that is called from elsewhere.
+#[cfg(windows)]
+fn call(args: Vec<OsString>) -> ExitCode {
+    let words: Vec<_> = args.iter().skip(1).filter_map(|arg| arg.to_str()).collect();
+    match &words[..] {
+        ["runner", "--stdio", rest @ ..] => runner::main(rest == ["--jobs"]),
+        ["--version" | "-V"] => {
+            println!("arc {}", arc::model::VERSION);
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprintln!(
+                "[arc] on Windows, arc only runs what is called from another machine; to use this \
+                 one, call it on a Mac or on Linux: arc node add NAME USER@THIS-MACHINE"
+            );
+            ExitCode::from(exit::FAILURE as u8)
+        }
+    }
+}
+
+#[cfg(unix)]
+fn call(mut args: Vec<OsString>) -> ExitCode {
     let mut definition = Cli::definition();
     let given = cli::given_command(&definition, &args);
     // What follows is not for `arc`.
@@ -42,12 +78,14 @@ fn main() -> ExitCode {
 fn hidden(args: &[OsString]) -> Option<ExitCode> {
     let argument = |index: usize| args.get(index).cloned();
     let result = match args.get(1)?.to_str()? {
+        #[cfg(unix)]
         forward::COMMAND => return Some(forward::main(args.get(2).and_then(|it| it.to_str()))),
+        #[cfg(unix)]
         remote_env::COMMAND => remote_env::main(argument(2)).map_err(|error| error.to_string()),
         survival::COMMAND => survival::main(argument(2)).map_err(|error| error.to_string()),
-        deploy::INSTALL => {
+        installed::INSTALL => {
             let sum = argument(2).and_then(|sum| sum.into_string().ok());
-            deploy::install_self(sum.as_deref())
+            installed::install_self(sum.as_deref())
         }
         _ => return None,
     };
@@ -60,6 +98,7 @@ fn hidden(args: &[OsString]) -> Option<ExitCode> {
     })
 }
 
+#[cfg(unix)]
 fn execute(cli: Cli, has_dashes: bool, rest_of_run: Vec<String>) -> ExitCode {
     let context = Context {
         is_json: cli.json,
@@ -88,6 +127,7 @@ fn execute(cli: Cli, has_dashes: bool, rest_of_run: Vec<String>) -> ExitCode {
 }
 
 /// Answers what `clap` did not take, or a wish for help.
+#[cfg(unix)]
 fn explain(
     error: &clap::Error,
     definition: &Command,
@@ -115,6 +155,7 @@ fn explain(
     }
 }
 
+#[cfg(unix)]
 fn skill(command: Option<&str>, is_json: bool) -> Result<Response, Error> {
     let skill = skills::find(command)?;
     Ok(match is_json {

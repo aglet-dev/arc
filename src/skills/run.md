@@ -17,7 +17,7 @@ arc run -n linux --script ./fix.sh -- first second               # a script of t
 - A single argument without `--` is a command line with `|`, `&&`, `||`, `;`, `KEY=VALUE`, quotes and
   the usual redirections. Variables, patterns, `$(...)`, `&`, `cd` and the like are refused, and then
   nothing runs. A pipeline fails if any part of it does.
-- `--shell` runs `sh -c` on the node, whatever the login shell is.
+- `--shell` runs `sh -c` on the node, or `cmd /C` on Windows.
 
 ## Scripts
 
@@ -27,9 +27,9 @@ arguments.
 
 - Its first line says what runs it, as in `#!/usr/bin/env python3`.
 - Without one, the extension does: `.sh`, `.bash`, `.zsh`, `.fish`, `.py`, `.js`, `.rb`, `.pl` and
-  `.lua`. Without an extension, it is `sh`.
-- It runs in the directory of `-C`, not in one of its own. Other files that it needs have to be there.
-- It has at most 1 MB, and stays on the node for 7 days, where only its user can read it.
+  `.lua`, and on Windows `.ps1`, `.bat` and `.cmd`. Without an extension, it is `sh`.
+- It runs in the directory of `-C`. Other files that it needs have to be there.
+- It has at most 1 MB, and stays there for 7 days, where only its user can read it.
 
 ## Several nodes
 
@@ -94,7 +94,7 @@ linux#12` prints the result as `arc run` would have done. `--detach-after 60s` w
 - If the connection is lost before the number of the job is known, the message says `may not have
   started` and has an `arc wait NODE --request ID` command. That either gets the result, or says with 125
   that the command was not started. Only then run it again.
-- However often `arc` tries again, the command runs once.
+- However often `arc` tries, the command runs once.
 - If the node does not answer from the start, nothing was run, and the exit code is 125.
 
 ## Output

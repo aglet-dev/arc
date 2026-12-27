@@ -16,9 +16,10 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::client::{self, Connection, How};
 use crate::files;
 use crate::model::{Error, ErrorCode, printable};
-use crate::request::Caller;
+use crate::request::{Caller, Reply, Request};
 use crate::transport::{Ssh, Target};
 
 /// The hidden command of the process that holds a port.
@@ -118,6 +119,8 @@ pub struct Wanted {
     pub destination: String,
     pub port: u16,
     pub target: Target,
+    #[serde(default)]
+    pub is_windows: bool,
     /// Only this address, and otherwise those of `localhost`.
     pub address: Option<IpAddr>,
     pub caller: Caller,
@@ -213,6 +216,22 @@ pub fn close(forward: &Forward) -> Result<(), Error> {
     }
 }
 
+/// Asks the runner which address of a target answers. The ssh server of Windows
+/// only tries the first one, and says that there is a connection before it knows.
+pub fn reach(
+    connection: &mut Connection,
+    target: &Target,
+) -> Result<Result<IpAddr, String>, Error> {
+    let request = Request::Reach {
+        host: target.host.clone(),
+        port: target.port,
+    };
+    match connection.ask(&request)? {
+        Reply::Reached(found) => Ok(found),
+        _ => Err(Error::new(ErrorCode::Protocol, "this is no answer to that")),
+    }
+}
+
 // ----- The process that holds the port -----
 
 /// `arc __forward WANTED`
@@ -238,10 +257,12 @@ pub fn main(wanted: Option<&str>) -> ExitCode {
     };
     let ssh = Ssh {
         destination: wanted.destination,
+        is_windows: wanted.is_windows,
     };
     let keeper = Arc::new(Keeper {
         ssh,
         forward: Mutex::new(forward),
+        address: Mutex::new(None),
         open: Mutex::new(0),
         closed: Condvar::new(),
     });
@@ -365,6 +386,8 @@ fn listen(port: u16, address: Option<IpAddr>) -> Result<(u16, Vec<TcpListener>),
 struct Keeper {
     ssh: Ssh,
     forward: Mutex<Forward>,
+    /// The one of the target that has answered last, on Windows.
+    address: Mutex<Option<IpAddr>>,
     /// How many connections there are.
     open: Mutex<usize>,
     closed: Condvar,
@@ -401,7 +424,8 @@ impl Keeper {
     fn carry(&self, near: &TcpStream) -> Result<(), String> {
         let target = self.forward().target.clone();
         let _ = near.set_nodelay(true);
-        let stream = self.ssh.connect(&target);
+        let address = self.address(&target)?;
+        let stream = self.ssh.connect(address.as_ref().unwrap_or(&target));
         let mut stream = stream.map_err(|error| error.message)?;
         let to = stream.to.take().expect("it is there");
         let mut from = stream.from.take().expect("it is there");
@@ -420,6 +444,11 @@ impl Keeper {
         }
         let end = stream.process.end(Duration::ZERO);
         let _ = near.shutdown(Shutdown::Both);
+        if let Ok(0) = has_answered {
+            // Perhaps nothing listens there any more.
+            *self.address.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            self.address(&target)?;
+        }
         match has_answered {
             Ok(0) if end.said.to_lowercase().contains("forwarding") => Err(format!(
                 "a connection to {target} was refused there; most likely nothing listens yet"
@@ -430,6 +459,28 @@ impl Keeper {
                 .map_or(Ok(()), |error| Err(error.message)),
             _ => Ok(()),
         }
+    }
+
+    /// Where to connect to instead, if the ssh server there cannot find out.
+    fn address(&self, target: &Target) -> Result<Option<Target>, String> {
+        if !self.ssh.is_windows {
+            return Ok(None);
+        }
+        let known = *self.address.lock().unwrap_or_else(PoisonError::into_inner);
+        let address = match known {
+            Some(address) => address,
+            None => {
+                let connection = client::open_installed(&self.ssh, How::default());
+                let found = connection.and_then(|mut one| reach(&mut one, target));
+                let found = found.map_err(|error| error.message)?;
+                found.map_err(|problem| format!("cannot connect to {target} there: {problem}"))?
+            }
+        };
+        *self.address.lock().unwrap_or_else(PoisonError::into_inner) = Some(address);
+        Ok(Some(Target {
+            host: address.to_string(),
+            port: target.port,
+        }))
     }
 
     fn forward(&self) -> std::sync::MutexGuard<'_, Forward> {

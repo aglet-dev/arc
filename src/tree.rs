@@ -1,27 +1,35 @@
 //! Files of a directory, with sums of their content: which of them belong to a
 //! push, and what each of them is.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::collections::HashMap;
+#[cfg(unix)]
+use std::collections::{BTreeSet, HashSet};
+#[cfg(unix)]
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
 use std::io;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
 use ash::text::Text;
+#[cfg(unix)]
 use ignore::WalkBuilder;
+#[cfg(unix)]
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde::{Deserialize, Serialize};
 
 use crate::files;
-use crate::model::{Error, ErrorCode, printable, printable_name};
+#[cfg(unix)]
+use crate::model::printable;
+use crate::model::{Error, ErrorCode, printable_name};
 
 /// Left out where there is no Git repository that says what to ignore. What they
 /// hold can always be made anew.
+#[cfg(unix)]
 pub const BUILT: [&str; 12] = [
     "target",
     "node_modules",
@@ -43,7 +51,7 @@ const RACY: Duration = Duration::from_secs(2);
 /// Something to transfer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
-    /// Below the directory.
+    /// Below the directory. Its parts are separated by `/`, whatever the system.
     pub path: Text,
     pub what: What,
 }
@@ -53,6 +61,7 @@ pub struct Entry {
 pub enum What {
     File {
         size: u64,
+        /// Windows does not know this, so what comes from there says `false`.
         is_executable: bool,
         /// BLAKE3 of the content.
         sum: String,
@@ -91,7 +100,11 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    pub fn of(metadata: &Metadata) -> Self {
+    /// Of a file with this metadata, or of the link itself.
+    #[cfg(unix)]
+    pub fn of(_path: &Path, metadata: &Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+
         Self {
             size: metadata.size(),
             modified: metadata.mtime(),
@@ -99,6 +112,26 @@ impl Stamp {
             changed: metadata.ctime(),
             changed_nanos: metadata.ctime_nsec(),
             number: metadata.ino(),
+        }
+    }
+
+    /// Without the number of a file that nobody can open, which only makes it look
+    /// like a changed one.
+    #[cfg(windows)]
+    pub fn of(path: &Path, metadata: &Metadata) -> Self {
+        use crate::windows::since_1970;
+        use std::os::windows::fs::MetadataExt;
+
+        let (changed, number) = crate::windows::change_of(path).unwrap_or_default();
+        let (modified, modified_nanos) = since_1970(metadata.last_write_time());
+        let (changed, changed_nanos) = since_1970(changed);
+        Self {
+            size: metadata.len(),
+            modified,
+            modified_nanos,
+            changed,
+            changed_nanos,
+            number,
         }
     }
 
@@ -115,9 +148,24 @@ pub fn sum_of(path: &Path) -> io::Result<String> {
     Ok(sum.finalize().to_hex().to_string())
 }
 
+#[cfg(unix)]
 pub fn is_executable(metadata: &Metadata) -> bool {
-    metadata.mode() & 0o100 != 0
+    std::os::unix::fs::MetadataExt::mode(metadata) & 0o100 != 0
 }
+
+/// Windows goes by the extension of a file.
+#[cfg(windows)]
+pub fn is_executable(_metadata: &Metadata) -> bool {
+    false
+}
+
+/// A path below a directory, or what is in a link, as it is sent.
+#[cfg(unix)]
+pub fn portable(path: &Path) -> Text {
+    path.as_os_str().into()
+}
+#[cfg(windows)]
+pub use crate::windows::portable;
 
 // ----- Paths that come from another machine -----
 
@@ -126,9 +174,9 @@ pub fn is_inside(path: &Path) -> bool {
     let is_plain = |part: Component| matches!(part, Component::Normal(_));
     !path.as_os_str().is_empty()
         && path.components().all(is_plain)
-        && !path.as_os_str().as_bytes().contains(&0)
+        && !path.as_os_str().as_encoded_bytes().contains(&0)
         // `components` leaves these out.
-        && !path.as_os_str().as_bytes().ends_with(b"/")
+        && !path.as_os_str().as_encoded_bytes().ends_with(b"/")
 }
 
 /// Whether what a link at `path` points to is below the directory too.
@@ -143,6 +191,41 @@ pub fn leads_inside(path: &Path, target: &Path) -> bool {
         }
     }
     !target.as_os_str().is_empty()
+}
+
+/// Where a link at `path` ends, with the links among these entries on the way.
+#[cfg(any(windows, test))]
+pub fn follow(entries: &[Entry], path: &Path, target: &Path) -> PathBuf {
+    /// Those that lead to each other have no end.
+    const MOST: usize = 40;
+
+    let links: HashMap<&Path, &Path> = entries
+        .iter()
+        .filter_map(|entry| match &entry.what {
+            What::Link { target } => Some((entry.path.as_path(), target.as_path())),
+            What::File { .. } => None,
+        })
+        .collect();
+    let mut at = path.parent().unwrap_or(Path::new("")).to_owned();
+    let mut left: Vec<Component> = target.components().rev().collect();
+    let mut count = 0;
+    while let Some(part) = left.pop() {
+        match part {
+            Component::ParentDir => drop(at.pop()),
+            Component::Normal(name) => {
+                at.push(name);
+                if count < MOST
+                    && let Some(next) = links.get(&*at)
+                {
+                    count += 1;
+                    at.pop();
+                    left.extend(next.components().rev());
+                }
+            }
+            _ => {}
+        }
+    }
+    at
 }
 
 pub fn shown(path: &Path) -> String {
@@ -164,11 +247,13 @@ pub fn some<'a>(paths: impl ExactSizeIterator<Item = &'a Path>) -> String {
 // ----- Which files belong to a push -----
 
 /// `--include` and `--exclude`, which are written like lines of `.gitignore`.
+#[cfg(unix)]
 pub struct Choice {
     include: Option<Gitignore>,
     exclude: Option<Gitignore>,
 }
 
+#[cfg(unix)]
 impl Choice {
     pub fn new(root: &Path, include: &[String], exclude: &[String]) -> Result<Self, Error> {
         let build = |patterns: &[String]| -> Result<Option<Gitignore>, Error> {
@@ -204,6 +289,7 @@ impl Choice {
 
 /// The paths of all files below `root` that belong to a push, in order, and what
 /// to say about them.
+#[cfg(unix)]
 pub fn list(root: &Path, choice: &Choice) -> Result<(Vec<PathBuf>, Vec<String>), Error> {
     let mut notes = Vec::new();
     let mut found: BTreeSet<PathBuf> = BTreeSet::new();
@@ -232,18 +318,22 @@ pub fn list(root: &Path, choice: &Choice) -> Result<(Vec<PathBuf>, Vec<String>),
     Ok((found.into_iter().collect(), notes))
 }
 
+#[cfg(unix)]
 fn is_in_repository(root: &Path) -> bool {
     root.ancestors().any(|dir| dir.join(".git").exists())
 }
 
 /// The files that Git knows, and those that it would add, also of repositories
 /// within this one.
+#[cfg(unix)]
 fn list_repository(
     root: &Path,
     below: &Path,
     found: &mut BTreeSet<PathBuf>,
     notes: &mut Vec<String>,
 ) -> Result<(), Error> {
+    use std::os::unix::ffi::OsStrExt;
+
     let dir = root.join(below);
     let mut git = Command::new("git");
     git.arg("-C").arg(&dir);
@@ -295,6 +385,7 @@ fn list_repository(
     Ok(())
 }
 
+#[cfg(unix)]
 fn list_plain(root: &Path, found: &mut BTreeSet<PathBuf>) -> Result<(), Error> {
     let is_built = |name: &OsStr| BUILT.iter().any(|built| name == *built);
     let walk = WalkBuilder::new(root)
@@ -420,10 +511,10 @@ fn look(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Looked::Gone),
         Err(error) => return Err(failed(error)),
     };
-    let stamp = Stamp::of(&metadata);
+    let stamp = Stamp::of(&whole, &metadata);
     let what = if metadata.is_symlink() {
         What::Link {
-            target: Text(fs::read_link(&whole).map_err(failed)?.into_os_string()),
+            target: portable(&fs::read_link(&whole).map_err(failed)?),
         }
     } else if metadata.is_file() {
         let known = known.get(path.as_os_str());
@@ -443,12 +534,13 @@ fn look(
         );
         return Ok(Looked::Odd(note));
     };
-    let path = Text(path.as_os_str().to_owned());
+    let path = portable(path);
     Ok(Looked::Entry(Entry { path, what }, stamp))
 }
 
 /// Whether there are files with exactly these names. Some systems take `a.rs` for
 /// `A.rs`, so each name is looked for in its folder.
+#[cfg(unix)]
 pub fn are_there(root: &Path, paths: &[Text]) -> Vec<bool> {
     let mut folders: HashMap<PathBuf, HashSet<OsString>> = HashMap::new();
     let mut has = |folder: &Path, name: &OsStr| {
@@ -504,7 +596,7 @@ pub fn check_links(entries: &[Entry]) -> Result<(), Error> {
 pub fn folded(path: &Path) -> OsString {
     match path.to_str() {
         Some(path) => path.to_lowercase().into(),
-        None => OsString::from_vec(path.as_os_str().as_bytes().to_ascii_lowercase()),
+        None => path.as_os_str().to_ascii_lowercase(),
     }
 }
 
@@ -534,5 +626,29 @@ mod tests {
         assert!(!inside("a", "b/../../c/d"));
         assert!(!inside("a", "/etc/passwd"));
         assert!(!inside("a", ""));
+    }
+
+    #[test]
+    fn links_are_followed_to_their_end() {
+        let link = |path: &str, target: &str| Entry {
+            path: path.to_owned().into(),
+            what: What::Link {
+                target: target.to_owned().into(),
+            },
+        };
+        let entries = [
+            link("Headers", "Versions/Current/Headers"),
+            link("Versions/Current", "A"),
+            link("a", "b"),
+            link("b", "a"),
+        ];
+        let end = |path: &str, target: &str| follow(&entries, Path::new(path), Path::new(target));
+        assert_eq!(
+            end("Headers", "Versions/Current/Headers"),
+            Path::new("Versions/A/Headers")
+        );
+        assert_eq!(end("x/y", "../Versions/./A"), Path::new("Versions/A"));
+        // Those that go round in circles end somewhere.
+        end("a", "b");
     }
 }

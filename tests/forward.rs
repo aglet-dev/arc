@@ -1,4 +1,6 @@
 //! `arc forward`
+// Windows has no client. `tools/try-windows.sh` is for that system.
+#![cfg(unix)]
 
 mod common;
 

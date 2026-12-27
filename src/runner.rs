@@ -2,14 +2,16 @@
 //! with the connection. Nothing listens there, and nothing stays but the jobs.
 
 use std::io::{self, BufReader, Read, Write};
+use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::process::ExitCode;
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use ash::text::Text;
 
-use crate::deploy;
 use crate::files;
+use crate::installed;
 use crate::jobs::Jobs;
 use crate::model::{Error, ErrorCode};
 use crate::proto::{Hello, MARK, PROTOCOL, Receiver, Sender, read_message};
@@ -23,6 +25,9 @@ use crate::tree::{self, Entry};
 
 /// `arc runner --stdio`
 pub fn main(starts_jobs: bool) -> ExitCode {
+    #[cfg(windows)]
+    let _ = starts_jobs;
+    #[cfg(unix)]
     if starts_jobs {
         survival::enter_scope(&["runner", "--stdio", "--jobs"]);
     }
@@ -53,7 +58,7 @@ fn serve(mut from: impl Read + Send + 'static, to: impl Write + Send + 'static) 
             Some(request) => break request,
         }
     };
-    deploy::note_use();
+    installed::note_use();
     let reply = answer(request, &to, from).unwrap_or_else(|error| Some(Reply::Refused(error)));
     if let Some(reply) = reply {
         to.send(&reply)?;
@@ -78,7 +83,10 @@ fn answer(
         },
         Request::Look { process } => Reply::Looked(survival::look(&process)?),
         Request::UseScope { on } => {
+            // Windows has nothing of that kind.
+            #[cfg(unix)]
             survival::use_scope(on)?;
+            let _ = on;
             Reply::Done
         }
         Request::Run(request) => Reply::Answer(run(request, to, from)?),
@@ -102,6 +110,10 @@ fn answer(
             to.keep_alive();
             let jobs = Jobs::open(request.context.clone())?;
             Reply::Answer(jobs.stop(&request)?)
+        }
+        Request::Reach { host, port } => {
+            to.keep_alive();
+            Reply::Reached(reach(&host, port))
         }
         Request::Push(request) => {
             to.keep_alive();
@@ -176,6 +188,34 @@ fn run(request: Run, to: &Sender, from: impl Read + Send + 'static) -> Result<An
     Ok(answer)
 }
 
+fn reach(host: &str, port: u16) -> Result<IpAddr, String> {
+    const LIMIT: Duration = Duration::from_secs(5);
+    let addresses = (host, port).to_socket_addrs();
+    let addresses = addresses.map_err(|error| format!("there is no host '{host}': {error}"))?;
+    let mut problem = format!("the host '{host}' has no address");
+    // All at once, since Windows takes two seconds to tell that nothing listens.
+    let (sender, answers) = mpsc::channel();
+    for address in addresses {
+        let sender = sender.clone();
+        thread::spawn(move || {
+            let answer = TcpStream::connect_timeout(&address, LIMIT);
+            let _ = sender.send(answer.map(|_| address.ip()));
+        });
+    }
+    drop(sender);
+    for answer in answers {
+        match answer {
+            Ok(address) => return Ok(address),
+            // Windows has many words for that.
+            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                problem = "Connection refused".to_owned();
+            }
+            Err(error) => problem = error.to_string(),
+        }
+    }
+    Err(problem)
+}
+
 // ----- Files -----
 
 fn receive_entries(from: &mut Receiver) -> Result<Vec<Entry>, Error> {
@@ -204,13 +244,16 @@ fn push(request: &Push, to: &Sender, from: &mut Receiver) -> Result<Pushed, Erro
     let given = files::expand(request.dir.as_ref(), &home, &workdir);
     let mut given = sync::real_path(&given)?;
     if let Some(name) = &request.file {
-        if given.is_dir() || request.dir.ends_with('/') {
+        // It would lead somewhere else.
+        #[cfg(windows)]
+        crate::windows::check_name(name.as_ref())?;
+        if given.is_dir() || request.dir.ends_with(std::path::is_separator) {
             given.push(name);
         }
         let root = sync::root_of(&given)?;
         let path = given.strip_prefix(&root).unwrap_or(&given).to_owned();
         for entry in &mut entries {
-            entry.path = Text(path.clone().into_os_string());
+            entry.path = tree::portable(&path);
         }
         given = root;
     }
@@ -283,9 +326,7 @@ fn pull(request: &Pull, to: &Sender, from: &mut Receiver) -> Result<(), Error> {
     })?;
     let is_directory = metadata.is_dir();
     // A link to a file is taken for the file.
-    let path = path
-        .canonicalize()
-        .map_err(|error| files::cannot_use(&path, &error))?;
+    let path = files::canonical(&path).map_err(|error| files::cannot_use(&path, &error))?;
     let (root, paths) = match is_directory {
         true => (path.clone(), tree::list_all(&path)?),
         false => {
@@ -295,12 +336,16 @@ fn pull(request: &Pull, to: &Sender, from: &mut Receiver) -> Result<(), Error> {
         }
     };
     let (entries, notes) = tree::scan(&root, paths, None)?;
+    // The other side cannot tell `C:` from a name.
+    #[cfg(windows)]
+    tree::check_links(&entries)?;
     if !is_directory && entries.is_empty() {
         let message = format!("{} is neither a file nor a directory", tree::shown(&path));
         return Err(Error::new(ErrorCode::Path, message));
     }
     sending(to.send(&Reply::Found(Found {
         is_directory,
+        has_modes: cfg!(unix),
         notes,
     })))?;
     for batch in batches(&entries) {

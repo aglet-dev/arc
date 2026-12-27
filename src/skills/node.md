@@ -21,7 +21,8 @@ The second argument is what `ssh` is given. Ports, keys, jump hosts and the like
 
 1. `ssh` can log in without a question. `arc` never enters a password and never accepts an unknown host
    key. If one is needed, it prints the `ssh` command that a person has to run once.
-2. The machine runs Linux (x86_64 or aarch64) or macOS on Apple silicon.
+2. The machine runs Linux (x86_64 or aarch64), macOS on Apple silicon, or Windows (x86_64) with its
+   OpenSSH server, whatever the shell of the login is there.
 3. The program can be installed in `~/.local/share/arc/`, without root.
 4. The variables of the login shell are read, so that programs such as `cargo` are found.
 5. A job goes on after the connection is cut. If the system ends everything at the end of a login, jobs
@@ -34,6 +35,16 @@ The second argument is what `ssh` is given. Ports, keys, jump hosts and the like
 - `--tag` gives the machine a word of your own. Its system and its architecture are tags by themselves.
 - `--runner-binary PATH` installs this file instead of the one from the release, for a machine that is
   not like this one, if there is no release to download.
+
+## A node with Windows
+
+- Windows Server 2025 only lets administrators and the members of its group `OpenSSH Users` log in.
+- `arc run --shell` is `cmd /C` there. For PowerShell, use `arc run --script FILE.ps1`, or
+  `arc run -n NODE -- powershell -NoProfile -Command '...'`.
+- Write paths with `/`, or put those with `\` into quotes, so that your own shell leaves them alone.
+- An exit code outside 0 to 255 becomes 1. The first line of the output and `--json` have the real one.
+- A login with a key has no password of Windows, so shared folders of the network and passwords that
+  Windows keeps, such as those of Git, are out of reach. Nothing can open a window.
 
 ## Later
 

@@ -55,6 +55,10 @@ If the connection is lost, no file is half written. Another push completes the r
 
 Symbolic links are sent as links. One that leads out of the directory is an error.
 
+On a Windows node, names that Windows cannot have and files that a program there uses stop the push
+before anything is written, and the message lists them. Stop the program first. Line ends stay as they
+are.
+
 ## Arguments and options
 
 {{options}}

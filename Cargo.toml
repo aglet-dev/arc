@@ -1,6 +1,6 @@
 [package]
 name = "arc"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Run commands and move files on other machines through ssh, for AI agents"
 repository = "https://github.com/aglet-dev/arc"
@@ -18,16 +18,28 @@ ard = { path = "vendor/ash/vendor/ard", default-features = false }
 ash = { path = "vendor/ash", default-features = false }
 # Tells whether a file has changed.
 blake3 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+zstd = { version = "0.13", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 # What to leave out of a directory that is no Git repository.
 ignore = "0.4"
 libc = "0.2"
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
 # The sums that GitHub has for a release.
 sha2 = "0.10"
 toml = { version = "0.9", default-features = false, features = ["std", "parse", "display", "serde"] }
-zstd = { version = "0.13", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Environment",
+    "Win32_System_Threading",
+] }
 
 # It is copied to every machine, and starts there for each call.
 [profile.release]

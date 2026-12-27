@@ -31,11 +31,13 @@ jobs:
       fail-fast: false
       matrix:
         # Each target runs on a machine of its own kind. The programs for Linux
-        # have musl inside, so that they run on every distribution.
+        # have musl inside, so that they run on every distribution. The one for
+        # Windows is only the side that is called from elsewhere.
         include:
           - { os: macos-latest, target: aarch64-apple-darwin }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
     env:
       TARGET: ${{ matrix.target }}
     defaults:
@@ -46,6 +48,8 @@ jobs:
         with:
           # ash is in vendor/ash, and ard in there.
           submodules: recursive
+      # TODO: goes as soon as ash itself runs on Windows.
+      - run: git -C vendor/ash apply ../../tools/ash-windows.patch
       # The code in C of zstd needs a compiler. The tests start an sshd and
       # several shells.
       - name: Install what the tests need
@@ -54,12 +58,13 @@ jobs:
             rustup target add "$TARGET"
             sudo apt-get update
             sudo apt-get install -y musl-tools openssh-server zsh fish
-          else
+          elif [ "$RUNNER_OS" = macOS ]; then
             brew install fish
           fi
           ssh -V
       - run: cargo fmt --check
-      - run: python3 tools/notices.py --check
+      - if: runner.os != 'Windows'
+        run: python3 tools/notices.py --check
       - if: success() || failure()
         run: cargo test --locked --no-fail-fast --target "$TARGET"
       # Also if a test has failed, to see all there is to see at once.
@@ -75,9 +80,12 @@ jobs:
         run: |
           version=$(cargo metadata --no-deps --locked --format-version 1 | jq -r '.packages[0].version')
           name=arc-$version-$TARGET
+          program=arc
+          if [ "$RUNNER_OS" = Windows ]; then program=arc.exe; fi
           echo "NAME=$name" >> "$GITHUB_ENV"
+          echo "PROGRAM=$program" >> "$GITHUB_ENV"
           mkdir -p "dist/$name"
-          cp README.md LICENSE THIRD-PARTY-LICENSES "target/$TARGET/release/arc" "dist/$name/"
+          cp README.md LICENSE THIRD-PARTY-LICENSES "target/$TARGET/release/$program" "dist/$name/"
           cd dist
           # Keeps macOS from adding files of its own.
           COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" "$name"
@@ -87,13 +95,18 @@ jobs:
           mkdir try
           cd try
           tar -xzf "../dist/$NAME.tar.gz"
-          test "$(tar -tzf "../dist/$NAME.tar.gz" | LC_ALL=C sort | xargs)" = "$NAME/ $NAME/LICENSE $NAME/README.md $NAME/THIRD-PARTY-LICENSES $NAME/arc"
-          arc=$PWD/$NAME/arc
+          test "$(tar -tzf "../dist/$NAME.tar.gz" | LC_ALL=C sort | xargs)" = "$NAME/ $NAME/LICENSE $NAME/README.md $NAME/THIRD-PARTY-LICENSES $NAME/$PROGRAM"
+          arc=$PWD/$NAME/$PROGRAM
           "$arc" --version
           if [ "$RUNNER_OS" = macOS ]; then
             test "$(lipo -archs "$arc")" = arm64
             # Nothing that a Mac does not have by itself.
             if otool -L "$arc" | tail -n +2 | grep -vE '^\s+(/usr/lib/|/System/)'; then exit 1; fi
+          elif [ "$RUNNER_OS" = Windows ]; then
+            # Nothing that has to be installed first.
+            objdump -p "$arc" | grep 'DLL Name' > needs
+            cat needs
+            if grep -iE 'vcruntime|msvcp|api-ms-win-crt|ucrtbase' needs; then exit 1; fi
           else
             file "$arc" | tee /dev/stderr | grep -qE 'static(ally|-pie) linked'
             docker run --rm -v "$arc:/arc" alpine:3 /arc --version
@@ -190,6 +203,39 @@ jobs:
             exit 1
           fi
           tools/try-machine.sh target/debug/arc "$USER@localhost"
+
+  # A Linux that works with Windows through the ssh server that comes with it. The
+  # Linux is beside it on the same machine, since the runners cannot reach each
+  # other.
+  windows:
+    name: ${{ matrix.os }}
+    needs: test
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-x86_64-*
+          path: packages
+          merge-multiple: true
+      - name: Unpack
+        run: |
+          mkdir built | Out-Null
+          Get-ChildItem packages\*.tar.gz | ForEach-Object { tar -xzf $_.FullName -C built --strip-components 1 }
+      - name: Start the ssh server and a Linux
+        run: tools/windows-machine.ps1
+      - name: Work with it
+        run: wsl -d box -- /root/try.sh
+      - if: failure()
+        run: Get-WinEvent -LogName OpenSSH/Operational -MaxEvents 60 | Format-List TimeCreated,Message | Out-String -Width 200
 
   # A Mac that works with itself and with a Linux at the same time. The Linux is a
   # virtual machine on it, since the runners cannot reach each other.

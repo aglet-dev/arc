@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use std::{env, fs, mem, ptr, thread};
 
+use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 use windows_sys::Win32::Storage::FileSystem::GetFileType;
 use windows_sys::Win32::System::Console::*;
 use windows_sys::Win32::System::JobObjects::*;
@@ -59,6 +60,22 @@ fn main() {
                 to.flush().unwrap();
             }
         }
+        "sink" => {
+            let mut from = std::io::stdin().lock();
+            let (mut left, mut sum) = (args[2].parse::<usize>().unwrap(), 0_u64);
+            let (mut piece, count) = (vec![0; 65536], left);
+            while left > 0 {
+                let got = from.read(&mut piece).unwrap();
+                assert!(got > 0, "{left} are missing");
+                sum += piece[..got].iter().map(|byte| u64::from(*byte)).sum::<u64>();
+                left -= got;
+            }
+            std::io::stdout().write_all(format!("{count} {sum}\n").as_bytes()).unwrap();
+        }
+        "source" => {
+            let all: Vec<u8> = (0..args[2].parse::<usize>().unwrap()).map(|n| n as u8).collect();
+            std::io::stdout().write_all(&all).unwrap();
+        }
         "sleep" => {
             for beat in 0..300 {
                 let _ = fs::write(&args[2], format!("{beat} {}", info()));
@@ -66,6 +83,10 @@ fn main() {
             }
         }
         "stay" => {
+            for name in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                // Otherwise the connection lasts as long as the child.
+                unsafe { SetHandleInformation(GetStdHandle(name), HANDLE_FLAG_INHERIT, 0) };
+            }
             let own = env::current_exe().unwrap();
             let base = CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS;
             let quiet = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;

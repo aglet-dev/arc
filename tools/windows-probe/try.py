@@ -72,11 +72,27 @@ def set_shell(path):
     subprocess.run(["powershell", "-Command", script], capture_output=True)
 
 
-def echo(user, name, command):
-    code, out, error, took = ssh(user, command, DATA)
-    same = out == DATA
-    print(f"  echo {name:<23} exit={code} {took:5.2f}s same={same} {len(out)}/{len(DATA)} "
-          f"{'' if same else (out[:80], error[:200])}", flush=True)
+SSHES = {"windows": SSH, "git": r"C:\Program Files\Git\usr\bin\ssh.exe"}
+
+
+def transfer(user, name, command, data, expected):
+    for client, program in SSHES.items():
+        args = [program, "-T", "-i", KEY, "-o", "BatchMode=yes",
+                "-o", "StrictHostKeyChecking=accept-new", f"{user}@localhost", command]
+        start = time.time()
+        try:
+            done = subprocess.run(args, input=data, capture_output=True, timeout=12)
+            code, out = done.returncode, done.stdout
+            error = done.stderr
+        except subprocess.TimeoutExpired as gone:
+            code, out, error = "TIMEOUT", gone.stdout or b"", gone.stderr or b""
+        same = "all" if out == expected else "a part" if expected.startswith(out) else "NOT"
+        print(f"  {name:<24} {client:<8} exit={code} {time.time() - start:5.2f}s same={same} "
+              f"{len(out)}/{len(expected)} {'' if same == 'all' else error[:150]}", flush=True)
+
+
+BIG = bytes(range(256)) * 80_000
+SUM = lambda data: f"{len(data)} {sum(data)}\n".encode()
 
 
 for user in sys.argv[2:]:
@@ -96,25 +112,39 @@ for user in sys.argv[2:]:
     # The runner itself, once the client is gone.
     mark = f"{out}\\cut"
     show("cut", ssh(user, f"{w} sleep {mark}", kill_after=3))
-    for pause in [0.5, 2, 5]:
+    for pause in [0.5, 2, 10, 20]:
         time.sleep(pause)
-        first = open(mark).read()
+        first = open(mark).read() if os.path.exists(mark) else None
         time.sleep(0.6)
-        print(f"    alive={first != open(mark).read()} after {pause}s more", flush=True)
+        print(f"    alive={first is not None and first != open(mark).read()} after {pause}s more", flush=True)
     show("end of input", ssh(user, encoded("[Console]::In.ReadToEnd().Length"), b"abc"))
     show("end of input, cmd", ssh(user, "findstr x", b"xyz\r\n"))
     for shell, path in SHELLS.items():
         set_shell(path)
         print(f"== {user} with {shell}", flush=True)
         show("first question", ssh(user, "echo arc-system-begin; uname -s; uname -m; echo arc-system-end"))
-        show("install", ssh(user, encoded(INSTALL), PROBE, 60))
-        w = r".local\share\arc\0\probe.exe"
-        u = ".local/share/arc/0/probe.exe"
-        show("info", ssh(user, f"{w} info"))
-        echo(user, "back", f"{w} echo")
-        echo(user, "tilde", f"~/{u} echo")
-        echo(user, "tilde back", f"~\\{w} echo")
-        echo(user, "slash", f"{u} echo")
-        echo(user, "cmd /c", f"cmd /c {w} echo")
-        echo(user, "Start-Process", f"Start-Process -NoNewWindow -Wait {w} echo")
-        echo(user, "encoded Start-Process", encoded(f"Start-Process -NoNewWindow -Wait {w} echo"))
+        d = r".local\\share\\arc\\0\\probe.exe"
+        small = DATA[:3000]
+        transfer(user, "double backslashes", f"{d} echo", small, small)
+        transfer(user, "cmd //c", f"cmd //c {d} echo", small, small)
+        transfer(user, "tilde, no .exe", "~/.local/share/arc/0/probe echo", small, small)
+        transfer(user, "to it", f"cmd //c {d} sink {len(BIG)}", BIG, SUM(BIG))
+        transfer(user, "from it", f"cmd //c {d} source {len(BIG)}", b"", BIG)
+        transfer(user, "both ways", f"cmd //c {d} echo", DATA, DATA)
+    set_shell(None)
+    # A program that runs can be moved out of the way, but not replaced.
+    folder = f"{out}\\.local\\share\\arc\\0"
+    runs = subprocess.Popen([f"{folder}\\probe.exe", "sleep", f"{out}\\running"])
+    time.sleep(1)
+    for name, act in {
+        "delete": lambda: os.remove(f"{folder}\\probe.exe"),
+        "replace": lambda: (open(f"{folder}\\new", "wb").write(b"x"),
+                            os.replace(f"{folder}\\new", f"{folder}\\probe.exe")),
+        "move away": lambda: os.replace(f"{folder}\\probe.exe", f"{folder}\\old"),
+    }.items():
+        try:
+            act()
+            print(f"  {name}: works", flush=True)
+        except OSError as error:
+            print(f"  {name}: {error}", flush=True)
+    runs.kill()

@@ -39,12 +39,15 @@ jobs:
           $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid()) -AsPlainText -Force
           New-LocalUser box -Password $password | Out-Null
           Add-LocalGroupMember -Group Users -Member box -ErrorAction SilentlyContinue
-          # Its folder is made by the first login, so the keys are named for all.
-          $config = "$env:ProgramData\ssh\sshd_config"
-          $text = "AuthorizedKeysFile $($env:ProgramData -replace '\\','/')/ssh/keys_%u`n" + (Get-Content $config -Raw)
-          Set-Content $config $text -Encoding ascii
-          Copy-Item ~\.ssh\id_ed25519.pub "$env:ProgramData\ssh\keys_box"
-          icacls "$env:ProgramData\ssh\keys_box" /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F" /grant "box:R" | Out-Null
+          # The first process of a user makes its folder.
+          $login = New-Object System.Management.Automation.PSCredential("box", $password)
+          Start-Process cmd -ArgumentList "/c exit" -Credential $login -WorkingDirectory C:\ -Wait
+          mkdir C:\Users\box\.ssh -Force | Out-Null
+          Copy-Item ~\.ssh\id_ed25519.pub C:\Users\box\.ssh\authorized_keys
+          icacls C:\Users\box\.ssh\authorized_keys
           Restart-Service sshd
       - run: python -u tools/windows-probe/try.py tools/windows-probe/target/debug/probe.exe $env:USERNAME box
         shell: powershell
+      - if: always()
+        shell: powershell
+        run: Get-WinEvent -LogName OpenSSH/Operational -MaxEvents 40 | Format-List TimeCreated,Message | Out-String -Width 200

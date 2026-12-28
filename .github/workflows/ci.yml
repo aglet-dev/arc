@@ -58,6 +58,19 @@ jobs:
             brew install fish
           fi
           ssh -V
+      # arc asks it for the names of directories, so one test takes the real one.
+      - name: Fetch ash
+        env:
+          ASH: ash-0.6.6-${{ matrix.target }}
+        run: |
+          mkdir "$RUNNER_TEMP/ash"
+          cd "$RUNNER_TEMP/ash"
+          url=https://github.com/aglet-dev/ash/releases/download/v0.6.6
+          curl -fsSL --retry 3 -O "$url/$ASH.tar.gz" -O "$url/SHA256SUMS"
+          grep "$ASH.tar.gz" SHA256SUMS | shasum -a 256 -c -
+          tar -xzf "$ASH.tar.gz"
+          "$ASH/ash" --version
+          echo "ARC_TEST_ASH=$PWD/$ASH/ash" >> "$GITHUB_ENV"
       - run: cargo fmt --check
       - run: python3 tools/notices.py --check
       - if: success() || failure()

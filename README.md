@@ -224,15 +224,18 @@ arc pull linux:api/target/release/app ./app
 ```
 
 - In a Git repository, a push has the tracked files and those that are new but not ignored, as they
-  are in the worktree, also of submodules. Elsewhere, it follows `.gitignore` and leaves out
-  common folders for builds. `--include` and `--exclude` change that. `.git` is never pushed.
+  are in the worktree, also of submodules. In a [jj](https://github.com/jj-vcs/jj) workspace without
+  `.git`, it has every file that no `.gitignore` names. Elsewhere, it follows `.gitignore` and leaves
+  out common folders for builds. `--include` and `--exclude` change that. `.git` and `.jj` are never
+  pushed.
 - Files that you have deleted are deleted there, but only if an earlier push has written them.
   Everything else there stays, such as `target/`.
 - A file that was changed there is a conflict. Then nothing is written, and the files are listed.
   `--force` takes yours.
 - A directory there belongs to the one here that was pushed into it last. A push from another worktree,
-  directory or machine stops if it would change something, and says where the files came from. Give each
-  worktree a directory of its own, such as `linux:api-fix`, or take the place over with `--force`.
+  jj workspace, directory or machine stops if it would change something, and says where the files came
+  from. Give each worktree a directory of its own, such as `linux:api-fix`, or take the place over with
+  `--force`.
 - Files get the time of the push, so that `cargo` and `make` see that they are new. What has not
   changed is not touched.
 

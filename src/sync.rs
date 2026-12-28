@@ -39,13 +39,14 @@ pub struct Source {
     pub host: String,
     /// The directory, or the single file.
     pub path: String,
-    /// The Git worktree that this belongs to. 0.2.0 and older do not know it.
+    /// The Git worktree or the workspace of Jujutsu that this belongs to. 0.2.0 and
+    /// older do not know it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top: Option<String>,
 }
 
 impl Source {
-    /// Whether both are parts of one worktree.
+    /// Whether both are parts of one workspace.
     fn is_beside(&self, other: &Self) -> bool {
         (&self.client, self.top()) == (&other.client, other.top())
     }

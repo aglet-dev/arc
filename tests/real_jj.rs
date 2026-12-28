@@ -20,7 +20,8 @@ fn jj(bench: &Bench, dir: &Path, args: &[&str]) {
             "user.email=x@example.com",
         ])
         .args(args);
-    finish(jj).ok();
+    let output = finish(jj).ok();
+    println!("-- jj {args:?}\n{}{}", output.out, output.error);
 }
 
 fn show(what: &str, dir: &Path) {
@@ -31,8 +32,17 @@ fn show(what: &str, dir: &Path) {
     }
     let all = arc::tree::list_all(dir).unwrap();
     let mine = all.iter().filter(|path| path.starts_with(".jj"));
-    println!("   {} files, {} of .jj", all.len(), mine.count());
-    for path in all.iter().filter(|path| !path.starts_with(".git")).take(45) {
+    let git = dir.join(".git").symlink_metadata();
+    let git = git.map(|git| if git.is_dir() { "folder" } else { "file" });
+    println!(
+        "   {} files, {} of .jj, .git is {git:?}",
+        all.len(),
+        mine.count()
+    );
+    for path in all
+        .iter()
+        .filter(|path| !path.starts_with(".git") && !path.starts_with(".jj"))
+    {
         println!("   {}", path.display());
     }
     for small in [".jj/.gitignore", ".jj/repo", ".jj/repo/store/git_target"] {
@@ -63,10 +73,14 @@ fn real() {
     for dir in [&pure, &both] {
         fill(dir);
         jj(&bench, dir, &["commit", "-m", "one"]);
+        jj(&bench, dir, &["log"]);
+        jj(&bench, dir, &["file", "list", "-r", "@-"]);
     }
     jj(&bench, &pure, &["workspace", "add", "../pure-2"]);
     jj(&bench, &both, &["workspace", "add", "../both-2"]);
     jj(&bench, &both, &["workspace", "add", "target/inside"]);
+    jj(&bench, &near.join("pure-2"), &["log"]);
+    jj(&bench, &near.join("pure-2"), &["file", "list"]);
     let places = ["pure", "both", "pure-2", "both-2", "both/target/inside"];
     for name in places {
         put(&near.join(name), "new.txt", "not recorded yet");

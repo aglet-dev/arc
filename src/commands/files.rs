@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use arc::caller::{self, caller};
+use arc::caller::caller;
 use arc::client::{Connection, How};
 use arc::files;
 use arc::model::{Error, ErrorCode, printable, printable_name};
@@ -67,6 +67,7 @@ pub fn push(context: &Context, args: PushArgs) -> Result<Response, Error> {
     }
 
     let caller = caller(context.session.as_deref(), &context.current)?;
+    let top = tree::workspace(&root).unwrap_or(&root);
     let request = Request::Push(request::Push {
         context: context.request(name, &node)?,
         dir: args.to.path.clone(),
@@ -78,7 +79,7 @@ pub fn push(context: &Context, args: PushArgs) -> Result<Response, Error> {
             client: caller.client,
             host: caller.host,
             path: from.to_string_lossy().into_owned(),
-            top: Some(caller::top(&root).to_string_lossy().into_owned()),
+            top: Some(top.to_string_lossy().into_owned()),
         },
         is_forced: args.force,
         is_dry_run: args.dry_run,

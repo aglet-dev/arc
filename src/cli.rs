@@ -336,7 +336,8 @@ pub struct PushArgs {
     #[arg(long)]
     pub dry_run: bool,
 
-    /// Replace and delete files there even if they were changed on the node
+    /// Replace and delete files there even if they were changed on the node, or came
+    /// from another directory or machine
     #[arg(long)]
     pub force: bool,
 }

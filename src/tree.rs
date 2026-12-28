@@ -36,6 +36,9 @@ pub const BUILT: [&str; 12] = [
     ".ruff_cache",
     ".DS_Store",
 ];
+/// Never pushed, wherever they are: they hold the history of a repository of Git
+/// or Jujutsu, which belongs to this machine.
+const HISTORY: [&str; 2] = [".git", ".jj"];
 /// A file that was changed so shortly before could change again without another
 /// time.
 const RACY: Duration = Duration::from_secs(2);
@@ -207,14 +210,17 @@ impl Choice {
 pub fn list(root: &Path, choice: &Choice) -> Result<(Vec<PathBuf>, Vec<String>), Error> {
     let mut notes = Vec::new();
     let mut found: BTreeSet<PathBuf> = BTreeSet::new();
-    match is_in_repository(root) {
-        true => list_repository(root, Path::new(""), &mut found, &mut notes)?,
-        false => list_plain(root, &mut found)?,
+    match workspace(root) {
+        // Also if Jujutsu shares it.
+        Some(top) if top.join(".git").exists() => {
+            list_repository(root, Path::new(""), &mut found, &mut notes)?;
+        }
+        top => list_walked(root, top, &mut found)?,
     }
     if choice.include.is_some() {
         let walk = WalkBuilder::new(root)
             .standard_filters(false)
-            .filter_entry(|entry| entry.file_name() != ".git")
+            .filter_entry(|entry| !is_history(entry.file_name()))
             .build();
         for entry in walk {
             let entry = entry.map_err(|error| Error::io(error.to_string()))?;
@@ -226,14 +232,21 @@ pub fn list(root: &Path, choice: &Choice) -> Result<(Vec<PathBuf>, Vec<String>),
         }
     }
     found.retain(|path| {
-        path.components().all(|part| part.as_os_str() != ".git")
+        !path.components().any(|part| is_history(part.as_os_str()))
             && !Choice::matches(choice.exclude.as_ref(), path)
     });
     Ok((found.into_iter().collect(), notes))
 }
 
-fn is_in_repository(root: &Path) -> bool {
-    root.ancestors().any(|dir| dir.join(".git").exists())
+fn is_history(name: &OsStr) -> bool {
+    HISTORY.iter().any(|history| name == *history)
+}
+
+/// The top directory of the Git worktree or of the workspace of Jujutsu that this
+/// directory is in. The nearest one counts, since one can be inside another.
+pub fn workspace(dir: &Path) -> Option<&Path> {
+    let is_top = |dir: &&Path| HISTORY.iter().any(|name| dir.join(name).exists());
+    dir.ancestors().find(is_top)
 }
 
 /// The files that Git knows, and those that it would add, also of repositories
@@ -295,16 +308,32 @@ fn list_repository(
     Ok(())
 }
 
-fn list_plain(root: &Path, found: &mut BTreeSet<PathBuf>) -> Result<(), Error> {
+/// The files that no `.gitignore` names. `top` is that of a workspace of Jujutsu
+/// without Git, which is not asked: `jj` would first record the files.
+fn list_walked(
+    root: &Path,
+    top: Option<&Path>,
+    found: &mut BTreeSet<PathBuf>,
+) -> Result<(), Error> {
     let is_built = |name: &OsStr| BUILT.iter().any(|built| name == *built);
-    let walk = WalkBuilder::new(root)
-        .standard_filters(false)
-        .git_ignore(true)
-        .require_git(false)
-        .filter_entry(move |entry| {
-            entry.depth() == 0 || entry.file_name() != ".git" && !is_built(entry.file_name())
-        })
-        .build();
+    let is_plain = top.is_none();
+    let mut walk = WalkBuilder::new(root);
+    walk.standard_filters(false).git_ignore(true);
+    match top {
+        // Counts what is ignored from the top on, and by the user everywhere. The
+        // walk takes `.jj` for the end of a repository, as it does `.git`.
+        Some(top) => walk
+            .parents(true)
+            .git_exclude(true)
+            .git_global(true)
+            .current_dir(top),
+        None => walk.require_git(false),
+    };
+    walk.filter_entry(move |entry| {
+        let name = entry.file_name();
+        entry.depth() == 0 || !is_history(name) && !(is_plain && is_built(name))
+    });
+    let walk = walk.build();
     for entry in walk {
         let entry = entry.map_err(|error| Error::io(error.to_string()))?;
         if !entry.file_type().is_some_and(|kind| kind.is_dir()) {

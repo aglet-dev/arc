@@ -23,11 +23,14 @@ A relative path on the node counts from its workdir. The directory is created if
 
 - In a Git repository: the tracked files, and new ones that are not ignored, as they are in the
   worktree. No commit is needed. Files of submodules are included.
+- In a jj workspace without `.git`, such as one of `jj workspace add`: every file that no `.gitignore`
+  of the workspace names. One that jj tracks although it is ignored needs `--include`, and one that is
+  ignored only in `.git/info/exclude` needs `--exclude`.
 - Elsewhere: everything but what a `.gitignore` names, and common folders for builds and packages such
   as `target/` and `node_modules/`.
 - `--include PATTERN` adds ignored files, and `--exclude PATTERN` leaves files out, both written like a
   line of `.gitignore`. `--exclude` counts more.
-- **`.git` is never sent.** A build that asks Git for the commit finds none there.
+- **`.git` and `.jj` are never sent.** A build that asks Git or jj for the commit finds none there.
 - Only what has another content is sent, compressed. What is the same is not touched, so nothing is
   built again for it. What is written gets the time of the push.
 
@@ -37,8 +40,21 @@ A file that you have deleted here is deleted there, if an earlier push has writt
 there stays, such as `target/` or files that somebody has made. So does a file that is still here but is
 ignored or excluded now.
 
-A push from another directory or another machine to the same place stops if it would delete files of
-the earlier one, unless you add `--force`.
+## One place for each workspace
+
+A directory on the node belongs to the directory here that was pushed into it last. A push from another
+one, such as a second worktree, jj workspace or machine, stops with exit code 125 if it would change
+anything there, and names where the files came from. Otherwise the next `arc run` of the other agent
+would test your code.
+
+- **Push into a place of your own instead**, such as `linux:api-fix`, and run your commands there:
+  `arc run -n linux -C api-fix -- cargo test`.
+- Use `--force` only if nobody needs the earlier files: the other directory is gone, was renamed, or is
+  yours too. From then on the place is yours, and a push from the other side stops.
+- If the files are the same, nothing is written, and the place stays with the earlier one.
+
+`arc run` does not look at this. It runs what is there, also if somebody has used `--force` since your
+push. So does a push of 0.2.0 or older, which still replaces your files without a word.
 
 ## Conflicts
 
@@ -51,7 +67,9 @@ If the connection is lost, no file is half written. Another push completes the r
 ## A single file
 
 `arc push FILE NODE:PATH` sends one file, also one that Git ignores. If PATH is a directory or ends with
-`/`, it goes into that. The same rules hold for conflicts, and nothing is deleted.
+`/`, it goes into that. The same rules hold for conflicts, and nothing is deleted. It stops if it would
+replace a file from another worktree or jj workspace. One that is new there stays when the directory is
+pushed again.
 
 Symbolic links are sent as links. One that leads out of the directory is an error.
 

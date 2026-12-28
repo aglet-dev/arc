@@ -2,6 +2,7 @@
 //! with the connection. Nothing listens there, and nothing stays but the jobs.
 
 use std::io::{self, BufReader, Read, Write};
+use std::path::{Component, Path};
 use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
@@ -18,7 +19,7 @@ use crate::request::{
     Answer, Found, Machine, Pull, Push, Pushed, Refresh, Reply, Request, Run, batches,
 };
 use crate::survival;
-use crate::sync::{self, Destination, Pieces};
+use crate::sync::{self, Another, Destination, Pieces, Plan};
 use crate::tree::{self, Entry};
 
 /// `arc runner --stdio`
@@ -218,7 +219,7 @@ fn push(request: &Push, to: &Sender, from: &mut Receiver) -> Result<Pushed, Erro
     let gone = match request.file {
         Some(_) => Vec::new(),
         None => {
-            let others = destination.others(&entries);
+            let others = destination.others(&entries, &request.source, request.is_forced);
             sending(to.send(&Reply::Others(others.clone())))?;
             let are_there: Vec<bool> = from.message(None).map_err(|_| broken_off())?;
             let others = others.into_iter().zip(are_there);
@@ -226,40 +227,43 @@ fn push(request: &Push, to: &Sender, from: &mut Receiver) -> Result<Pushed, Erro
             gone.map(|(path, _)| path).collect()
         }
     };
-    let elsewhere = destination.is_from_elsewhere(&request.source).cloned();
     let plan = destination.plan(entries, gone)?;
+    let is_file = request.file.is_some();
+    let another = destination.of_another(&plan, &request.source, is_file);
+    let mut notes = Vec::new();
+    // What is the same there stays theirs, so that they can go on.
+    let mut is_theirs = false;
     if !request.is_forced {
+        if let Some(another) = another {
+            let before = format!("{} on {}", another.before.path, another.before.host);
+            if !another.changes.is_empty() {
+                return Err(taken(request, &destination, &plan, &another, &before));
+            }
+            is_theirs = true;
+            notes.push(format!(
+                "the files there are the same, but came from {before}: a push from here that \
+                 changes something will stop"
+            ));
+        }
         if let Some(conflict) = plan.conflict("on the node since the last push") {
             return Err(conflict);
-        }
-        if let Some(before) = elsewhere.filter(|_| !plan.delete.is_empty()) {
-            let message = format!(
-                "nothing was written: the last push into {} came from {} on {}, and has files \
-                 that are not in this one:{}\nto delete them there: --force",
-                tree::shown(&destination.root),
-                before.path,
-                before.host,
-                tree::some(plan.delete.iter().map(Text::as_path))
-            );
-            return Err(Error::new(ErrorCode::Conflict, message));
         }
     }
     let jobs = Jobs::open(request.context.clone())?;
     let running = jobs.running_in(&destination.root);
-    let mut notes = Vec::new();
     if !running.is_empty() && !plan.is_nothing() {
         let running = running.join(", ");
         notes.push(format!("a job runs in this directory: {running}"));
     }
     if !request.is_dry_run {
         sending(to.send(&Reply::Wanted(plan.wanted.clone())))?;
-        let source = request.file.is_none().then(|| request.source.clone());
-        let keeps_others = request.file.is_some();
+        let source = Some(request.source.clone());
         match plan.wanted.is_empty() {
-            true => destination.write(&plan, &mut io::empty(), source, keeps_others)?,
+            true if is_theirs => {}
+            true => destination.write(&plan, &mut io::empty(), source, is_file)?,
             false => {
                 let mut incoming = sync::incoming(from).map_err(|_| broken_off())?;
-                destination.write(&plan, &mut incoming, source, keeps_others)?;
+                destination.write(&plan, &mut incoming, source, is_file)?;
             }
         }
     }
@@ -268,6 +272,37 @@ fn push(request: &Push, to: &Sender, from: &mut Receiver) -> Result<Pushed, Erro
         summary: plan.summary(),
         notes,
     })
+}
+
+/// Two agents that push into one directory would run each other's files.
+fn taken(
+    request: &Push,
+    destination: &Destination,
+    plan: &Plan,
+    another: &Another,
+    before: &str,
+) -> Error {
+    let dir = request.dir.trim_end_matches('/');
+    let has_name = matches!(
+        Path::new(dir).components().next_back(),
+        Some(Component::Normal(_))
+    );
+    let other = match has_name && dir != "~" && request.file.is_none() {
+        true => format!(", such as {}:{dir}-2, and run there", request.context.node),
+        false => String::new(),
+    };
+    let changed = match plan.conflict("on the node as well") {
+        Some(_) => "\nsome of them were changed on the node as well, which --force does not keep",
+        None => "",
+    };
+    let message = format!(
+        "nothing was written: the last push into {} came from {before}, and this one would change \
+         its files:{}{changed}\nto keep both: push into another place{other}\nto replace the files \
+         of that push, if nobody needs them any more: --force",
+        tree::shown(&destination.root),
+        tree::some(another.changes.iter().map(Text::as_path)),
+    );
+    Error::new(ErrorCode::Conflict, message)
 }
 
 fn pull(request: &Pull, to: &Sender, from: &mut Receiver) -> Result<(), Error> {

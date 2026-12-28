@@ -63,7 +63,9 @@ arc node doctor linux                      # what is wrong with it
 - Do not add `| tail` or `2>&1`. A long output is cut on the node around the lines that look like
   errors, and the whole log stays there: use the `arc log` command that is printed.
 - Commands have no input, so one that asks a question does not hang.
-- Other agents may use the same node. `arc stop NODE --all` only ends the jobs of your session.
+- Other agents may use the same node. `arc stop NODE --all` only ends the jobs of your session. Push each
+  worktree into a directory of its own there, such as `api-fix`. `arc push` stops if the files there came
+  from another one.
 - Do not write secrets into a command, since the record keeps it. `--env-file` reads them from a file
   of the node.
 

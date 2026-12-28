@@ -142,14 +142,11 @@ fn an_unknown_name_is_never_a_path() {
         .failed(125)
         .says("something called that here, too")
         .says(": ./@web/src");
-    // These are no names, but only one that is there can be meant.
-    arc(&bench, &["pull", "box:out", "@Lib"])
-        .failed(125)
-        .says(": ./@Lib");
+    // This can be no name.
     put(&work, "@Lib/x", "x");
     arc(&bench, &["push", "@Lib", "box:other"]).ok();
     // After `NODE:`, there are only paths of the node.
-    arc(&bench, &["push", "./@Lib", "box:@web"]).ok();
+    arc(&bench, &["push", "@Lib", "box:@web"]).ok();
     assert_eq!(bench.text("@web/x"), "x");
 }
 

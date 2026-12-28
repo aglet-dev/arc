@@ -35,28 +35,17 @@ pub fn local(given: &Path, session: Option<&str>) -> Result<Local, Error> {
         Some(Component::Normal(first)) => first.to_str(),
         _ => None,
     };
-    let Some((first, name)) = first.and_then(|first| Some((first, first.strip_prefix('@')?)))
-    else {
+    let name = first.and_then(|first| first.strip_prefix('@'));
+    // `@Web` or `@a.rs` can only be a path.
+    let Some(name) = name.filter(|name| is_name(name) && *name != ALL) else {
         return Ok(Local {
             path: given.to_owned(),
             note: None,
         });
     };
-    let is_here = Path::new(first).symlink_metadata().is_ok();
+    let first = format!("@{name}");
+    let is_here = Path::new(&first).symlink_metadata().is_ok();
     let literal = format!("./{}", given.display());
-    if !is_name(name) || name == ALL {
-        if is_here {
-            return Ok(Local {
-                path: given.to_owned(),
-                note: None,
-            });
-        }
-        return Err(Error::usage(format!(
-            "there is no '{first}' here, and 'ash bind' gives no such name: one has lowercase \
-             letters, digits, '-' and '_', at least one letter, and is not '{ALL}'\nif it is a \
-             path: {literal}"
-        )));
-    }
     let (dir, note) = directory(name, session).map_err(|error| match error.code {
         ErrorCode::NotFound => {
             let message = format!("{error}\nif '{first}' is no name but a path: {literal}");
@@ -273,16 +262,12 @@ mod tests {
     fn a_usual_path_stays_as_it_is() {
         // Nobody is asked about these.
         for path in [
-            ".", "-", "", "a/@web", "./@web/a", "../@web", "/@web", "a@web", "~/@web",
+            ".", "-", "", "a/@web", "./@web/a", "../@web", "/@web", "a@web", "~/@web", "@",
+            "@Web/a", "@12", "@all/a", "@-web", "@a.rs", "@web:a",
         ] {
             let found = local(Path::new(path), None).unwrap();
             assert_eq!(found.path, Path::new(path));
             assert_eq!(found.note, None);
-        }
-        for path in ["@", "@Web/a", "@12", "@all/a", "@-web", "@a.rs", "@web:a"] {
-            let error = local(Path::new(path), None).unwrap_err();
-            assert_eq!(error.code, ErrorCode::Usage, "{path}");
-            assert!(error.message.ends_with(&format!(": ./{path}")), "{error}");
         }
     }
 

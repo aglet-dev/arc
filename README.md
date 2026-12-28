@@ -51,7 +51,7 @@ reads nor changes the settings of the old one.
 On a Mac with Apple silicon:
 
 ```sh
-version=0.2.1
+version=0.2.2
 target=aarch64-apple-darwin
 url=https://github.com/aglet-dev/arc/releases/download/v$version
 curl -fLO "$url/arc-$version-$target.tar.gz"
@@ -76,7 +76,7 @@ used a browser, macOS refuses to open it until you remove the mark, after a look
 Or build it, which takes [Rust](https://rustup.rs) and a C compiler:
 
 ```sh
-git clone --recurse-submodules --branch v0.2.1 https://github.com/aglet-dev/arc
+git clone --recurse-submodules --branch v0.2.2 https://github.com/aglet-dev/arc
 cd arc
 cargo build --release --bin arc
 ```
@@ -239,8 +239,8 @@ arc pull linux:api/target/release/app ./app
   `--force`.
 - `@web` and `@web/docs` stand for the directory here that `ash bind web DIR` has given this name, and
   what is in it. That works for every path of this machine: also as the target of `arc pull`, and
-  after `--script` and `--runner-binary`. An unknown name is an error and never a path; one that really
-  starts with `@` is written `./@web`. After `NODE:`, there are only paths of the node. This needs
+  after `--script` and `--runner-binary`. An unknown name is an error and never a path; a
+  directory that is really called `@web` is written `./@web`. After `NODE:`, there are only paths of the node. This needs
   [ash](https://github.com/aglet-dev/ash) 0.6.0 or newer on the `PATH`.
 - Files get the time of the push, so that `cargo` and `make` see that they are new. What has not
   changed is not touched.

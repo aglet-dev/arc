@@ -1,0 +1,34 @@
+# Temporary: tries arc push with the real jj, and the tests on Linux.
+name: jj
+on:
+  push:
+    branches: [claude/arc-push-jj-workspace-5foca1]
+permissions:
+  contents: read
+concurrency:
+  group: jj-${{ github.sha }}
+jobs:
+  real:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y openssh-server zsh fish
+          /home/linuxbrew/.linuxbrew/bin/brew install jj
+          sudo ln -s /home/linuxbrew/.linuxbrew/bin/jj /usr/local/bin/jj
+          jj --version
+          git --version
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir old
+          gh release download v0.2.0 -R aglet-dev/arc -p 'arc-0.2.0-x86_64-unknown-linux-musl.tar.gz' -p SHA256SUMS -D old
+          (cd old && sha256sum -c --ignore-missing SHA256SUMS && tar -xzf *.tar.gz)
+          echo "OLD_ARC=$PWD/old/arc-0.2.0-x86_64-unknown-linux-musl/arc" >> "$GITHUB_ENV"
+      - run: cargo test --locked --test real_jj -- --nocapture
+      - if: success() || failure()
+        run: cargo test --locked --no-fail-fast --test push

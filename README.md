@@ -220,6 +220,7 @@ account can end everything.
 arc push . linux:api
 arc push . linux:api --dry-run
 arc push ./app.toml linux:api/app.toml
+arc push @web linux:web                  # after: ash bind web ../web
 arc pull linux:api/target/release/app ./app
 ```
 
@@ -236,6 +237,11 @@ arc pull linux:api/target/release/app ./app
   jj workspace, directory or machine stops if it would change something, and says where the files came
   from. Give each worktree a directory of its own, such as `linux:api-fix`, or take the place over with
   `--force`.
+- `@web` and `@web/docs` stand for the directory here that `ash bind web DIR` has given this name, and
+  what is in it. That works for every path of this machine: also as the target of `arc pull`, and
+  after `--script` and `--runner-binary`. An unknown name is an error and never a path; one that really
+  starts with `@` is written `./@web`. After `NODE:`, there are only paths of the node. This needs
+  [ash](https://github.com/aglet-dev/ash) 0.6.0 or newer on the `PATH`.
 - Files get the time of the push, so that `cargo` and `make` see that they are new. What has not
   changed is not touched.
 

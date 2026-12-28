@@ -27,9 +27,9 @@ arguments.
 
 - Its first line says what runs it, as in `#!/usr/bin/env python3`.
 - Without one, the extension does: `.sh`, `.bash`, `.zsh`, `.fish`, `.py`, `.js`, `.rb`, `.pl` and
-  `.lua`. Without an extension, it is `sh`.
-- `--script @web/fix.sh` works as in `arc push`.
-- It runs in the directory of `-C`, not in one of its own. Other files it needs have to be there.
+  `.lua`. Without both, it is `sh`.
+- `@web/fix.sh` works as in `arc push`.
+- It runs in the directory of `-C`. Other files it needs have to be there.
 - It has at most 1 MB, and stays there for 7 days, where only its user can read it.
 
 ## Several nodes

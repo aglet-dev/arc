@@ -19,6 +19,21 @@ arc push ./app.toml linux:api/app.toml
 
 A relative path on the node counts from its workdir. The directory is created if it is missing.
 
+## Names of directories
+
+```sh
+arc push @web linux:web
+arc push @web/docs linux:docs
+```
+
+`@web` is the directory here that `ash bind web DIR` has given this name, as in `ard` and `aed`.
+
+- An unknown name is an error, which lists the others. It is never taken for a path. For a directory
+  that is really called `@web`, write `./@web`.
+- Only paths of this machine have names. After `NODE:`, `@web` is a path of the node like any other.
+- Names belong to a session of `ash`. If `--session` or `ARC_SESSION` names another one, `arc` looks
+  there. It says so if `ash` would find something else here, or stops.
+
 ## What is sent
 
 - In a Git repository: the tracked files, and new ones that are not ignored, as they are in the

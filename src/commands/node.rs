@@ -1,6 +1,6 @@
 //! `arc node add`, `rm`, `ls`, `refresh` and `doctor`
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
@@ -61,6 +61,11 @@ impl NodeData {
     }
 }
 
+/// What `--runner-binary` was given.
+fn runner_binary(context: &Context, given: Option<PathBuf>) -> Result<Option<PathBuf>, Error> {
+    given.map(|path| context.local(&path)).transpose()
+}
+
 // ----- arc node add -----
 
 fn add(context: &Context, args: NodeAddArgs) -> Result<Response, Error> {
@@ -75,8 +80,9 @@ fn add(context: &Context, args: NodeAddArgs) -> Result<Response, Error> {
         return Err(taken());
     }
     let ssh = Ssh::new(&args.ssh)?;
+    let runner = runner_binary(context, args.runner_binary)?;
     let platform = deploy::detect(&ssh)?;
-    let mut connection = install_if_missing(context, &name, &ssh, args.runner_binary.as_deref())?;
+    let mut connection = install_if_missing(context, &name, &ssh, runner.as_deref())?;
     let rtt = connection.ping()?;
     let mut machine = ask_machine(&mut connection, args.workdir.as_deref())?;
     drop(connection);
@@ -385,8 +391,9 @@ struct RefreshData {
 fn refresh(context: &Context, args: NodeRefreshArgs) -> Result<Response, Error> {
     let name = &args.name;
     let node = find(name)?;
+    let runner = runner_binary(context, args.runner_binary)?;
     let ssh = node.ssh()?;
-    let connection = install_if_missing(context, name, &ssh, args.runner_binary.as_deref());
+    let connection = install_if_missing(context, name, &ssh, runner.as_deref());
     let mut connection = connection.map_err(at(name))?;
     let machine = ask_machine(&mut connection, node.workdir.as_deref()).map_err(at(name))?;
     let problem = machine.problem.map(|problem| printable(&problem));

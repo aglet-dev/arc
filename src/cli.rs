@@ -313,7 +313,8 @@ pub struct StatusArgs {
 
 #[derive(clap::Args)]
 pub struct PushArgs {
-    /// The directory or the file here
+    /// The directory or the file here. @NAME and @NAME/PATH start at a directory that
+    /// `ash bind` has given this name
     #[arg(value_name = "PATH")]
     pub from: PathBuf,
 
@@ -350,7 +351,8 @@ pub struct PullArgs {
     pub from: RemotePath,
 
     /// Where to put it here. If it is a file and this is a directory, it goes into
-    /// that
+    /// that. @NAME and @NAME/PATH start at a directory that `ash bind` has given this
+    /// name
     #[arg(value_name = "PATH")]
     pub to: PathBuf,
 

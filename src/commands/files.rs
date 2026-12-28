@@ -23,10 +23,11 @@ const LISTED: usize = 20;
 
 // ----- arc push -----
 
-pub fn push(context: &Context, args: PushArgs) -> Result<Response, Error> {
+pub fn push(context: &Context, mut args: PushArgs) -> Result<Response, Error> {
     let start = Instant::now();
     let name = &args.to.node;
     let node = find(name)?;
+    args.from = context.local(&args.from)?;
     let given = args.from.display();
     let metadata = args.from.metadata().map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => {
@@ -239,10 +240,11 @@ fn as_json(summary: &Summary, sent: u64, took: u64) -> Value {
 
 // ----- arc pull -----
 
-pub fn pull(context: &Context, args: PullArgs) -> Result<Response, Error> {
+pub fn pull(context: &Context, mut args: PullArgs) -> Result<Response, Error> {
     let start = Instant::now();
     let name = &args.from.node;
     let node = find(name)?;
+    args.to = context.local(&args.to)?;
     let request = Request::Pull(request::Pull {
         context: context.request(name, &node)?,
         path: args.from.path.clone(),

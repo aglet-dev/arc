@@ -150,6 +150,7 @@ fn project() -> Bench {
     bench.put("api/out", "");
     bench.put("api/target/release/app", "");
     bench.put("api/reports/a", "");
+    bench.put("web/reports/a", "");
     let nodes = bench.near.join(".config/arc/nodes.toml");
     let own = fs::read_to_string(&nodes).unwrap();
     let as_node = |name: &str| own.replace("nodes.box", &format!("nodes.{name}"));
@@ -163,6 +164,15 @@ fn project() -> Bench {
     near(".gitignore", "dist\n.*\nbin\nown\n");
     near("fix.sh", "echo fixed\n");
     near("train.sh", "sleep 1\n");
+    // What `ash bind` has been told.
+    let web = near("project/web/docs/b", "b");
+    let web = web.ancestors().nth(2).unwrap();
+    let slots = serde_json::json!([{ "name": "web", "dir": web }]);
+    let answer = serde_json::json!({ "data": { "session": "test", "slots": slots } });
+    let ash =
+        format!("#!/bin/sh\ncase $1 in --version) echo ash 0.6.6;; *) echo '{answer}';; esac\n");
+    let ash = near("bin/ash", &ash);
+    fs::set_permissions(ash, fs::Permissions::from_mode(0o755)).unwrap();
     bench.arc(&["start", "linux:api-srv", "--shell", many]).ok();
     bench.arc(&["start", "gpu:train", "--", "true"]).ok();
     for _ in 0..10 {

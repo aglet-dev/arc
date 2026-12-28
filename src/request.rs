@@ -91,7 +91,7 @@ impl Caller {
     }
 }
 
-/// `session claude-0b1c on lins-mac`
+/// `session claude-0b1c on laptop`
 impl fmt::Display for Caller {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "session {} on {}", self.session, self.host)

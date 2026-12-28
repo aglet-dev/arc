@@ -10,9 +10,10 @@ pub mod several;
 
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use arc::bound;
 use arc::caller::caller;
 use arc::client::{Connection, How, Peer, connect};
 use arc::config::{Node, Nodes};
@@ -43,6 +44,15 @@ impl Context {
     /// A command to print, such as `arc wait linux#12`.
     pub fn command(&self, rest: &str) -> String {
         format!("{} {rest}", self.words().join(" "))
+    }
+
+    /// A path of this machine, which may start with a name of `ash bind`.
+    pub fn local(&self, given: &Path) -> Result<PathBuf, Error> {
+        let local = bound::local(given, self.session.as_deref())?;
+        if let Some(note) = &local.note {
+            self.note(note);
+        }
+        Ok(local.path)
     }
 
     /// What a runner needs to know about the call.

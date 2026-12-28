@@ -34,28 +34,47 @@ fn client() -> Result<String, Error> {
     Ok(id)
 }
 
+/// A session with the option or the variable that has named it.
+type Named = (String, &'static str);
+
+fn from(env: &impl Fn(&str) -> Option<OsString>, name: &'static str) -> Option<Named> {
+    let id = env(name).filter(|id| !id.is_empty())?;
+    Some((id.to_string_lossy().into_owned(), name))
+}
+
+fn checked((id, source): Named) -> Result<Named, Error> {
+    match is_valid(&id) {
+        true => Ok((id, source)),
+        false => Err(Error::usage(format!(
+            "invalid value '{id}' for {source}: only letters, digits, '.', '_' and '-' can be \
+             used, and at most {MAX_ID} of them"
+        ))),
+    }
+}
+
+/// The session that this call names for `arc` alone, so that `ash` may use another one.
+pub fn own(
+    given: Option<&str>,
+    env: impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<Named>, Error> {
+    let given = given.map(|id| (id.to_owned(), "--session"));
+    let own = given.or_else(|| from(&env, "ARC_SESSION"));
+    own.map(checked).transpose()
+}
+
 /// The same as for `ash`, so that both have one name for what an agent does.
 fn session(
     given: Option<&str>,
     env: impl Fn(&str) -> Option<OsString>,
     dir: &Path,
 ) -> Result<String, Error> {
-    let from = |name: &'static str| {
-        let id = env(name).filter(|id| !id.is_empty())?;
-        Some((id.to_string_lossy().into_owned(), name))
-    };
-    let given = given.map(|id| (id.to_owned(), "--session"));
-    let given = given.or_else(|| from("ARC_SESSION"));
-    if let Some((id, source)) = given.or_else(|| from("ASH_SESSION")) {
-        return match is_valid(&id) {
-            true => Ok(id),
-            false => Err(Error::usage(format!(
-                "invalid value '{id}' for {source}: only letters, digits, '.', '_' and '-' can be \
-                 used, and at most {MAX_ID} of them"
-            ))),
-        };
+    if let Some((id, _)) = own(given, &env)? {
+        return Ok(id);
     }
-    if let Some((host, _)) = from("CLAUDE_CODE_SESSION_ID") {
+    if let Some(named) = from(&env, "ASH_SESSION") {
+        return Ok(checked(named)?.0);
+    }
+    if let Some((host, _)) = from(&env, "CLAUDE_CODE_SESSION_ID") {
         let id = format!("claude-{host}");
         return Ok(match is_valid(&id) {
             true => id,

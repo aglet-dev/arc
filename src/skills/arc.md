@@ -36,6 +36,7 @@ arc log linux:api-srv --tail 50            # the last 50 lines
 arc stop linux:api-srv                     # end it
 arc status                                 # which nodes answer, and what runs there
 arc push . linux:api                       # send what has changed
+arc push @web linux:web                    # the same for a directory with a name of ash bind
 arc pull linux:api/out ./out               # get a file or a directory
 arc forward -n linux 3000                  # localhost:3000 here is localhost:3000 there
 arc node add linux build@10.0.0.7          # a new machine

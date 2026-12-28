@@ -50,7 +50,13 @@ pub fn run(context: &Context, args: RunArgs, has_dashes: bool) -> Result<Respons
         env_files: env_files(&args.place)?,
         ready: None,
         dir: args.place.dir.clone(),
-        form: form(args.command, args.place, has_dashes, "arc run -n NODE")?,
+        form: form(
+            context,
+            args.command,
+            args.place,
+            has_dashes,
+            "arc run -n NODE",
+        )?,
         time_limit: Some(args.timeout.unwrap_or(DEFAULT_TIMEOUT)).filter(|limit| !limit.is_zero()),
     };
     let on = On {
@@ -140,6 +146,7 @@ fn env_files(place: &PlaceArgs) -> Result<Vec<String>, Error> {
 
 /// Finds out in which way the command was written, and whether `ash` takes it.
 fn form(
+    context: &Context,
     command: Vec<OsString>,
     place: PlaceArgs,
     has_dashes: bool,
@@ -154,7 +161,7 @@ fn form(
     }
     let words: Vec<Text> = command.into_iter().map(Text).collect();
     if let Some(path) = place.script {
-        return Ok(Form::Script(read_script(&path, words)?));
+        return Ok(Form::Script(read_script(&context.local(&path)?, words)?));
     }
     if let [line] = &words[..]
         && !has_dashes
@@ -297,7 +304,7 @@ pub fn start(context: &Context, args: StartArgs, has_dashes: bool) -> Result<Res
         env_files: env_files(&args.place)?,
         ready,
         dir: args.place.dir.clone(),
-        form: form(args.command, args.place, has_dashes, &call)?,
+        form: form(context, args.command, args.place, has_dashes, &call)?,
         time_limit: args.timeout.filter(|limit| !limit.is_zero()),
     };
     let all = launch(context, on, job, None)?;

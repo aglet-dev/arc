@@ -28,6 +28,8 @@ arguments.
 - Its first line says what runs it, as in `#!/usr/bin/env python3`.
 - Without one, the extension does: `.sh`, `.bash`, `.zsh`, `.fish`, `.py`, `.js`, `.rb`, `.pl` and
   `.lua`. Without an extension, it is `sh`.
+- `--script @web/fix.sh` takes it from the directory that `ash bind` has named `web`. That works for this
+  file only: `-C` and `--env-file` are paths of the node.
 - It runs in the directory of `-C`, not in one of its own. Other files that it needs have to be there.
 - It has at most 1 MB, and stays on the node for 7 days, where only its user can read it.
 

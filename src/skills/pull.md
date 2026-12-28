@@ -8,11 +8,13 @@ description: Copies a file or a directory from another machine to this one with 
 ```sh
 arc pull linux:api/target/release/app ./app
 arc pull linux:api/reports ./reports
+arc pull linux:web/reports @web/reports                # into a directory with a name of ash bind
 ```
 
 - A relative path on the node counts from its workdir.
 - A file goes to the path that you give, or into it if that is a directory. Of a directory, what is in
   it goes into the one that you give.
+- `@web` works as in `arc push`: an unknown name is an error, and no directory is made for it.
 - Everything at the path is copied, also what Git ignores there. Files can be executed here if they can
   there.
 - What is here with the same content is not sent again.

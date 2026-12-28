@@ -724,3 +724,127 @@ fn an_older_list_protects_what_it_knows() {
     one(&bench, "web/src/main.rs", "box:api/src/main.rs", &[]).ok();
     assert_eq!(bench.text("api/src/main.rs"), "of web");
 }
+
+// ----- Workspaces of Jujutsu -----
+
+/// What `jj` keeps of its own in a workspace. The first one has the repository, and
+/// each that `jj workspace add` makes has a file that leads to it.
+fn jujutsu(dir: &Path, repository: Option<&str>) {
+    match repository {
+        Some(repository) => drop(put(dir, ".jj/repo", repository)),
+        None => {
+            put(dir, ".jj/repo/store/type", "git");
+            put(dir, ".jj/repo/store/git/HEAD", "ref: refs/heads/main\n");
+            put(dir, ".jj/repo/op_heads/heads/0a1b", "");
+        }
+    }
+    put(dir, ".jj/working_copy/type", "local");
+    put(dir, ".jj/working_copy/checkout", "1");
+}
+
+#[test]
+fn a_jj_workspace_is_a_repository() {
+    let bench = Bench::new();
+    let api = bench.near.join("api");
+    jujutsu(&api, None);
+    put(&api, ".gitignore", "/target\n*.env\n");
+    put(&api, "src/main.rs", "fn main() {}\n");
+    // Git would push this folder too, since nothing ignores it.
+    put(&api, "src/target/mod.rs", "// not built\n");
+    put(&api, "target/big", "built");
+    put(&api, "secret.env", "A=1\n");
+    // What the user ignores everywhere
+    put(
+        &bench.near,
+        ".gitconfig",
+        "[core]\n\texcludesFile = ~/mine\n",
+    );
+    put(&bench.near, "mine", "*.swp\n");
+    put(&api, "src/main.rs.swp", "");
+    push(&bench, &[]).ok().says("sent 3 files ");
+    let far = bench.far.join("api");
+    let expected = [".gitignore", "src/main.rs", "src/target/mod.rs"];
+    assert_eq!(names(&far), expected);
+
+    // Each call of jj writes there, and that is no change.
+    put(&api, ".jj/working_copy/checkout", "2");
+    push(&bench, &[]).ok().says("sent 0 files");
+    // Nor can a pattern bring it.
+    push(&bench, &["--include", ".jj", "--include", "*.env"]).ok();
+    push(&bench, &["--include", "*"]).ok();
+    assert!(far.join("secret.env").exists() && far.join("target/big").exists());
+    assert!(!far.join(".jj").exists());
+}
+
+#[test]
+fn a_part_of_a_jj_workspace_follows_its_top() {
+    let bench = Bench::new();
+    let api = bench.near.join("api");
+    jujutsu(&api, None);
+    put(&bench.near, ".gitignore", "*.rs\n");
+    put(&api, ".gitignore", "*.env\n/lib/out\n");
+    for name in ["a.rs", "b.env", "out/c", "sub/d.env"] {
+        put(&api, &format!("lib/{name}"), name);
+    }
+    one(&bench, "api/lib", "box:lib", &[]).ok();
+    assert_eq!(names(&bench.far.join("lib")), ["a.rs"]);
+}
+
+/// As some agents have them: inside the repository, and ignored there.
+#[test]
+fn a_jj_workspace_inside_a_repository_is_one_of_its_own() {
+    let bench = Bench::new();
+    let api = repository(&bench);
+    jujutsu(&api, None);
+    let fix = api.join("target/fix");
+    jujutsu(&fix, Some("../../../.jj/repo"));
+    put(&fix, ".gitignore", "/target\n*.env\n");
+    put(&fix, "src/main.rs", "of fix");
+    put(&fix, "secret.env", "A=1\n");
+    push(&bench, &[]).ok();
+    one(&bench, "api/target/fix", "box:fix", &[]).ok();
+    assert_eq!(names(&bench.far.join("fix")), [".gitignore", "src/main.rs"]);
+
+    let main = ["api/target/fix/src/main.rs", "box:api/src/main.rs"];
+    one(&bench, main[0], main[1], &[])
+        .failed(125)
+        .says("\n  src/main.rs\n");
+    run_cat(&bench, "api", "src/main.rs").says("fn main() {}");
+    // Another file of the same workspace can take its place.
+    put(&fix, "lib/other.rs", "other");
+    one(
+        &bench,
+        "api/target/fix/lib/other.rs",
+        "box:fix/src/main.rs",
+        &[],
+    )
+    .ok();
+    assert_eq!(bench.text("fix/src/main.rs"), "other");
+}
+
+#[test]
+fn git_tells_what_to_push_beside_jj() {
+    let bench = Bench::new();
+    let api = repository(&bench);
+    jujutsu(&api, None);
+    // Git knows it, although it is ignored.
+    git(&api, &["add", "-f", "secret.env"]);
+    push(&bench, &[]).ok();
+    let expected = [
+        ".gitignore",
+        "link",
+        "new.txt",
+        "run.sh",
+        "secret.env",
+        "src/main.rs",
+        "tests/a.rs",
+    ];
+    assert_eq!(names(&bench.far.join("api")), expected);
+    // A folder of several, which is in none itself
+    let all = bench.near.join("all");
+    jujutsu(&all.join("a"), None);
+    put(&all, "a/x", "1");
+    put(&all, "b/target/x", "1");
+    one(&bench, "all", "box:all", &[]).ok();
+    assert_eq!(names(&bench.far.join("all")), ["a/x"]);
+}
